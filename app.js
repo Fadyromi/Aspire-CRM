@@ -175,12 +175,13 @@
     form(c.id ? 'Edit contact' : 'New lead', `
       <label>First name<input name="first_name" required value="${esc(c.first_name)}"></label>
       <label>Last name<input name="last_name" value="${esc(c.last_name)}"></label>
+      ${me.role === 'agent' ? '<p class="muted">Only an Admin can change the other details.</p>' : `
       <label>Phone<input name="phone" value="${esc(c.phone)}"></label>
       <label>Email<input name="email" type="email" value="${esc(c.email)}"></label>
       <label>Type<select name="contact_type">${opts(TYPES, c.contact_type || 'prospect')}</select></label>
       <label>Lead source<select name="lead_source">${opts(sources(c.lead_source), c.lead_source)}</select></label>
       ${isMgr() ? `<label>Assigned to<select name="assigned_agent_id">${opts(agents(), c.assigned_agent_id)}</select></label>` : ''}
-      <label>Tags<input name="tags" value="${esc(c.tags)}"></label>`,
+      <label>Tags<input name="tags" value="${esc(c.tags)}"></label>`}`,
     (v) => {
       if ('assigned_agent_id' in v) v.assigned_agent_id ||= null;
       if (!c.id && v.phone && D.contacts.some((x) => x.phone === v.phone.trim())) throw new Error('A lead with this phone already exists');
@@ -237,7 +238,7 @@
     const assets = D.assets.filter((a) => a.contact_id === id);
     const canEdit = me.role !== 'tc';
     el.innerHTML = `<div class="head"><div><h1>${esc(fullName(c))}</h1><span class="muted">${esc(TYPES[c.contact_type])} · Assigned to ${esc(userName(c.assigned_agent_id))}</span></div>
-      <div class="row">${canEdit ? '<button id="edit">Edit</button><button id="newdeal">+ Deal</button>' : ''}<button id="task">+ Task</button>${isMgr() ? '<button class="danger" id="del">Delete</button>' : ''}</div></div>
+      <div class="row">${canEdit ? `<button id="edit">${me.role === 'agent' ? 'Edit name' : 'Edit'}</button><button id="newdeal">+ Deal</button>` : ''}<button id="task">+ Task</button>${isMgr() ? '<button class="danger" id="del">Delete</button>' : ''}</div></div>
       <div class="card">${pill(...contactStatus(c))} ${c.lead_source ? pill(c.lead_source) : ''} ${(c.tags || '').split(',').filter((t) => t.trim()).map((t) => pill(t.trim(), 'info')).join(' ')}
         <p>Phone: ${esc(c.phone) || '—'} &nbsp; Email: ${esc(c.email) || '—'} &nbsp; Last contact: ${when(c.last_contacted_at)}</p></div>
       <div class="card"><h2>Deals</h2>${deals.map((d) => `<p><a class="link" data-deal="${esc(d.id)}">${esc(d.title)}</a> ${pill(STAGES[d.stage])} ${money(d.deal_value)}</p>`).join('') || '<p class="muted">No deals yet.</p>'}</div>

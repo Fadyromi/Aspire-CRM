@@ -1,6 +1,6 @@
 // Data layer: the same small interface for Supabase (real) and Demo (browser only).
 (function () {
-  const TABLES = ['users', 'lead_sources', 'app_settings', 'contacts', 'deals', 'activities', 'compliance_docs', 'tasks', 'assets'];
+  const TABLES = ['users', 'lead_sources', 'app_settings', 'contacts', 'deals', 'activities', 'compliance_docs', 'tasks', 'assets', 'daily_prints'];
   const cfg = window.CRM_CONFIG || {};
 
   function supabaseStore() {
@@ -25,6 +25,8 @@
       async insert(t, row) { return changed(await sb.from(t).insert(row).select()); },
       async update(t, id, patch) { return changed(await sb.from(t).update(patch).eq('id', id).select()); },
       async remove(t, id) { changed(await sb.from(t).delete().eq('id', id).select()); },
+      async submitPrint(value) { must(await sb.rpc('submit_print', { p_value: value })); },
+      async printedToday() { return must(await sb.rpc('printed_today')); },
       async manageUser(body) {
         const { data, error } = await sb.functions.invoke('manage-users', { body });
         if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch (e) {} throw new Error(m); }
@@ -98,6 +100,8 @@
       me = null; save();
     }
     if (!db) seed();
+    db.daily_prints ||= [];
+    const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date());
 
     function check(t, old, next) {
       if (!user()) deny();
@@ -108,6 +112,7 @@
         if (!old && !manager()) deny('Only admins can add leads');
         if (old && (role() === 'tc' || !seesContact(old))) deny();
         if (old && !manager() && next.assigned_agent_id !== old.assigned_agent_id) deny('Only admins can assign leads');
+        if (old && role() === 'agent' && ['email', 'phone', 'contact_type', 'lead_source', 'tags', 'last_contacted_at'].some((k) => next[k] !== old[k])) deny('Agents can only edit the lead name');
       }
       if (t === 'deals') {
         if (old ? !seesDeal(old) : !(manager() || (role() === 'agent' && next.assigned_agent_id === me && seesContact(find('contacts', next.contact_id))))) deny();
@@ -129,6 +134,11 @@
       }
       if (['activities', 'tasks', 'assets'].includes(t) && !seesContact(find('contacts', next.contact_id))) deny();
       if (t === 'assets' && role() === 'tc') deny();
+      if (t === 'daily_prints') {
+        if (!manager()) deny();
+        if (!(next.value >= 0)) deny('Enter a number, 0 or more');
+        if (db.daily_prints.some((r) => r.user_id === next.user_id && r.day === next.day && r.id !== old?.id)) deny('That day already has a record');
+      }
     }
 
     return {
@@ -144,6 +154,7 @@
         out.deals = out.deals.filter(seesDeal);
         const cs = new Set(out.contacts.map((c) => c.id));
         ['activities', 'tasks', 'assets'].forEach((t) => (out[t] = out[t].filter((r) => cs.has(r.contact_id))));
+        if (!manager()) out.daily_prints = [];
         out.compliance_docs = out.compliance_docs.filter((x) => seesDeal(find('deals', x.deal_id)));
         return out;
       },
@@ -171,13 +182,21 @@
         Object.assign(old, next, { updated_at: now() }); save(); return old;
       },
       async remove(t, id) {
-        if (role() !== 'super_admin' && !(t === 'lead_sources' && manager())) deny();
+        if (role() !== 'super_admin' && !(['lead_sources', 'contacts'].includes(t) && manager())) deny();
         const drop = (table, fn) => (db[table] = db[table].filter((r) => !fn(r)));
         drop(t, (r) => r.id === id);
         if (t === 'contacts') ['deals', 'activities', 'tasks', 'assets'].forEach((x) => drop(x, (r) => r.contact_id === id));
         drop('compliance_docs', (r) => !find('deals', r.deal_id));
         save();
       },
+      async submitPrint(value) {
+        if (!['super_admin', 'admin', 'agent'].includes(role())) deny();
+        if (!(value >= 0)) deny('Enter a number, 0 or more');
+        const r = db.daily_prints.find((x) => x.user_id === me && x.day === today());
+        r ? (r.value = value) : row('daily_prints', { user_id: me, day: today(), value });
+        save();
+      },
+      async printedToday() { return db.daily_prints.some((x) => x.user_id === me && x.day === today()); },
       async manageUser(b) {
         if (role() !== 'super_admin') deny('Super Admin only');
         if (b.action === 'create') {

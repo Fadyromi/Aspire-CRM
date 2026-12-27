@@ -65,14 +65,14 @@
   function route() { const [page, id] = location.hash.slice(1).split('/'); return { page: page || 'dashboard', id }; }
   function render() {
     const { page, id } = route();
-    const links = [['dashboard', 'Dashboard'], ['contacts', 'Leads & Contacts'], ['pipeline', 'Deal Pipeline'],
+    const links = [['dashboard', 'Dashboard'], ['contacts', 'Leads & Contacts'], ['pipeline', 'Deal Pipeline'], ...(me.role !== 'tc' ? [['print', 'Daily Print']] : []),
       ...(settings().assets_enabled ? [['inventory', 'Inventory / Assets']] : []), ...(isMgr() ? [['admin', 'Admin & Settings']] : [])];
     $('#app').innerHTML = `<div class="shell"><nav><div class="brand">Borsa Be Basata<small>Aspire CRM${S.demo ? ' · DEMO' : ''}</small></div>
       ${links.map(([k, l]) => `<a href="#${k}" class="${page === k || (page === 'contact' && k === 'contacts') ? 'on' : ''}">${l}</a>`).join('')}
       <div class="me">${esc(me.name)}<br><span style="opacity:.7">${ROLES[me.role]}</span><br><br><button class="small" id="pw" ${S.demo ? 'hidden' : ''}>Password</button> <button class="small" id="out">Sign out</button></div></nav><main></main></div>`;
     $('#out').onclick = async () => { await S.logout(); $('#toast').hidden = true; loginScreen(); };
     $('#pw').onclick = () => form('Change my password', '<label>New password (8+ characters)<input name="p" type="password" minlength="8" required></label>', (v) => S.changePassword(v.p));
-    const views = { dashboard, contacts, contact: profile, pipeline, inventory, admin };
+    const views = { print: dailyPrint, dashboard, contacts, contact: profile, pipeline, inventory, admin };
     (views[page] || dashboard)($('main'), id);
   }
 
@@ -330,6 +330,51 @@
     el.innerHTML = `<div class="head"><h1>Inventory / Assets</h1></div><div class="card table"><table><tr><th>Name</th><th>Kind</th><th>Client</th><th>Value</th><th>Status</th></tr>
       ${D.assets.map((a) => `<tr><td>${esc(a.name)}</td><td>${pill(a.kind)}</td><td><a class="link" href="#contact/${esc(a.contact_id)}">${esc(fullName(byId('contacts', a.contact_id)))}</a></td><td>${money(a.value)}</td><td>${esc(a.status)}</td></tr>`).join('')}</table>
       <p class="muted">Add assets from a contact's profile.</p></div>`;
+  }
+
+  const cairoToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date());
+  const num = (n) => Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  let printMonth = '', printAgent = '';
+
+  async function dailyPrint(el) {
+    if (me.role === 'tc') return dashboard(el);
+    let done = false;
+    try { done = await S.printedToday(); } catch (e) { toast(e.message, true); }
+    if (route().page !== 'print') return;
+    const today = cairoToday();
+    printMonth ||= today.slice(0, 7);
+    // Super Admins and Admins count as agents here.
+    const people = D.users.filter((u) => (u.role !== 'tc' && u.status === 'active') || D.daily_prints.some((r) => r.user_id === u.id && r.day.startsWith(printMonth)));
+    const month = D.daily_prints.filter((r) => r.day.startsWith(printMonth));
+    const records = month.filter((r) => !printAgent || r.user_id === printAgent).sort((a, b) => b.day.localeCompare(a.day) || userName(a.user_id).localeCompare(userName(b.user_id)));
+    const sum = (rows) => rows.reduce((s, r) => s + +r.value, 0);
+    const summary = people.map((u) => { const rs = month.filter((r) => r.user_id === u.id); return { u, days: rs.length, total: sum(rs), today: D.daily_prints.some((r) => r.user_id === u.id && r.day === today) }; }).sort((a, b) => b.total - a.total);
+    el.innerHTML = `<div class="head"><h1>Daily Print</h1></div>
+      <div class="card"><h2>Today, ${day(today)}</h2><p>${done ? pill('Saved for today', 'good') + ' <span class="muted">Saving again replaces it.</span>' : pill('Not entered yet', 'warn')}</p>
+        <form id="print" class="row"><input name="value" type="number" min="0" step="any" required placeholder="The print"><button class="primary">Save</button></form></div>
+      ${!isMgr() ? '' : `<div class="card table"><div class="head"><h2>Monthly totals</h2><div class="row"><input type="month" id="pmonth" value="${esc(printMonth)}"><button id="pexp">Export Excel</button></div></div>
+        <table><tr><th>Agent</th><th>Days entered</th><th>Month total</th><th>Today</th></tr>
+        ${summary.map((x) => `<tr><td>${esc(x.u.name)}</td><td>${x.days}</td><td><b>${num(x.total)}</b></td><td>${x.today ? pill('entered', 'good') : pill('missing', 'warn')}</td></tr>`).join('')}
+        <tr><th>All</th><th>${month.length}</th><th>${num(sum(month))}</th><th></th></tr></table></div>
+      <div class="card table"><div class="head"><h2>Daily records</h2><div class="row"><select id="pagent">${opts({ '': 'All agents', ...Object.fromEntries(people.map((u) => [u.id, u.name])) }, printAgent)}</select><button id="padd">+ Add missed day</button></div></div>
+        <table><tr><th>Date</th><th>Agent</th><th>Print</th><th></th></tr>
+        ${records.map((r) => `<tr><td>${day(r.day)}</td><td>${esc(userName(r.user_id))}</td><td>${num(r.value)}</td><td><button class="small" data-print="${esc(r.id)}">Edit</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No records this month.</td></tr>'}</table></div>`}`;
+    $('#print').onsubmit = (e) => { e.preventDefault(); act(() => S.submitPrint(Number(e.target.value.value)), "Today's print saved"); };
+    if (!isMgr()) return;
+    $('#pmonth').onchange = (e) => { if (e.target.value) { printMonth = e.target.value; render(); } };
+    $('#pagent').onchange = (e) => { printAgent = e.target.value; render(); };
+    $('#padd').onclick = () => form('Add a record', `<label>Agent<select name="user_id" required>${opts(Object.fromEntries(people.map((u) => [u.id, u.name])), printAgent || people[0]?.id)}</select></label>
+      <label>Date<input name="day" type="date" max="${today}" required></label><label>The print<input name="value" type="number" min="0" step="any" required></label>`,
+      (v) => { if (D.daily_prints.some((r) => r.user_id === v.user_id && r.day === v.day)) throw new Error('That day already has a record. Use Edit.'); return S.insert('daily_prints', { ...v, value: Number(v.value) }); });
+    el.querySelectorAll('[data-print]').forEach((x) => (x.onclick = () => { const r = byId('daily_prints', x.dataset.print);
+      form(`${userName(r.user_id)} · ${day(r.day)}`, `<label>The print<input name="value" type="number" min="0" step="any" required value="${esc(r.value)}"></label>`, (v) => S.update('daily_prints', r.id, { value: Number(v.value) })); }));
+    $('#pexp').onclick = () => {
+      const safe = (v) => (/^[=+\-@\t\r]/.test(v) ? "'" + v : v);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summary.map((x) => ({ agent: safe(x.u.name), days_entered: x.days, month_total: x.total }))), 'Totals');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(month.map((r) => ({ date: r.day, agent: safe(userName(r.user_id)), print: +r.value }))), 'Records');
+      XLSX.writeFile(wb, `print-${printMonth}.xlsx`);
+    };
   }
 
   function admin(el) {

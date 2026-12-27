@@ -1,0 +1,358 @@
+(function () {
+  const S = window.Store;
+  const STAGES = { new_lead: 'New Lead', contacted: 'Contacted', qualified: 'Qualified', proposal: 'Proposal / Offer Submitted', under_contract: 'Under Contract / Pending', compliance_review: 'Compliance Review', closed_won: 'Closed Won', closed_lost: 'Closed Lost' };
+  const ROLES = { super_admin: 'Super Admin', admin: 'Admin', agent: 'Agent', tc: 'Transaction Coordinator' };
+  const TYPES = { buyer: 'Buyer', seller: 'Seller', prospect: 'Prospect', referral_partner: 'Referral partner' };
+  const $ = (s, el = document) => el.querySelector(s);
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const money = (n) => 'EGP ' + Math.round(Number(n) || 0).toLocaleString('en-US');
+  const when = (v) => (v ? new Date(v).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
+  const day = (v) => (v ? new Date(v).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
+  const pill = (t, k = '') => `<span class="pill ${k}">${esc(t)}</span>`;
+  const opts = (map, sel) => Object.entries(map).map(([v, l]) => `<option value="${esc(v)}" ${v === (sel ?? '') ? 'selected' : ''}>${esc(l)}</option>`).join('');
+
+  let D, me, filters = { q: '', source: '', agent: '', status: '' }, listView = false, chart, lastDraw;
+  const isMgr = () => ['super_admin', 'admin'].includes(me.role);
+  const isSuper = () => me.role === 'super_admin';
+  const byId = (t, id) => D[t].find((r) => r.id === id);
+  const fullName = (c) => (c ? `${c.first_name} ${c.last_name || ''}`.trim() : '—');
+  const userName = (id) => byId('users', id)?.name || 'Unassigned';
+  const settings = () => D.app_settings[0];
+  const agents = (none = 'Unassigned') => ({ '': none, ...Object.fromEntries(D.users.filter((u) => u.status === 'active' && u.role !== 'tc').map((u) => [u.id, u.name])) });
+  const sources = (sel) => ({ '': '—', ...Object.fromEntries(D.lead_sources.map((s) => [s.name, s.name])), ...(sel ? { [sel]: sel } : {}) });
+  const open = (d) => !d.stage.startsWith('closed');
+  const stale = (d) => open(d) && Date.now() - new Date(d.last_activity_at) > settings().stale_days * 864e5;
+  const missingDocs = (d) => D.compliance_docs.filter((x) => x.deal_id === d.id && x.required && x.status !== 'approved');
+  const contactStatus = (c) => {
+    const ds = D.deals.filter((d) => d.contact_id === c.id);
+    if (ds.some((d) => d.stage === 'closed_won')) return ['Client', 'good'];
+    if (ds.some(open)) return ['In pipeline', 'info'];
+    if (ds.length) return ['Lost', 'bad'];
+    return c.last_contacted_at ? ['Contacted', 'info'] : ['New', 'warn'];
+  };
+
+  function toast(msg, bad) {
+    const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (bad ? ' err' : ''); t.hidden = false;
+    clearTimeout(t.timer); t.timer = setTimeout(() => (t.hidden = true), 4500);
+  }
+  // Every change goes through here: run it, reload, redraw, and report refusals.
+  async function act(fn, ok) {
+    try { await fn(); await refresh(); if (ok) toast(ok); return true; }
+    catch (e) { toast(e.message, true); await refresh(); return false; }
+  }
+  async function refresh() {
+    const id = await S.userId();
+    if (!id) return loginScreen();
+    D = await S.load();
+    me = byId('users', id);
+    if (!me || me.status !== 'active') { await S.logout(); loginScreen(); return toast('This account is not active. Ask the Super Admin.', true); }
+    render();
+  }
+
+  function loginScreen() {
+    $('#drawer').hidden = true;
+    $('#app').innerHTML = `<div class="login"><div class="card"><h1>Borsa Be Basata</h1><p class="muted">Aspire Securities &amp; Bonds CRM</p>
+      <form id="login"><label>Email<input name="email" type="email" required></label>
+      ${S.demo ? '' : '<label>Password<input name="password" type="password" required></label>'}
+      <button class="primary">Sign in</button></form></div>
+      ${S.demo ? `<div class="card"><b>Demo mode</b><p class="muted">Sample data, saved only in this browser. Pick a role:</p><div class="row">
+        <button data-demo="manager@demo.local">Super Admin</button><button data-demo="agent@demo.local">Agent</button><button data-demo="tc@demo.local">Coordinator</button></div></div>` : ''}</div>`;
+    const go = async (email, pw) => { try { await S.login(email, pw); location.hash = '#dashboard'; await refresh(); } catch (e) { toast(e.message, true); } };
+    $('#login').onsubmit = (e) => { e.preventDefault(); const f = e.target; go(f.email.value.trim(), f.password?.value); };
+    document.querySelectorAll('[data-demo]').forEach((b) => (b.onclick = () => go(b.dataset.demo)));
+  }
+
+  function route() { const [page, id] = location.hash.slice(1).split('/'); return { page: page || 'dashboard', id }; }
+  function render() {
+    const { page, id } = route();
+    const links = [['dashboard', 'Dashboard'], ['contacts', 'Leads & Contacts'], ['pipeline', 'Deal Pipeline'],
+      ...(settings().assets_enabled ? [['inventory', 'Inventory / Assets']] : []), ...(isMgr() ? [['admin', 'Admin & Settings']] : [])];
+    $('#app').innerHTML = `<div class="shell"><nav><div class="brand">Borsa Be Basata<small>Aspire CRM${S.demo ? ' · DEMO' : ''}</small></div>
+      ${links.map(([k, l]) => `<a href="#${k}" class="${page === k || (page === 'contact' && k === 'contacts') ? 'on' : ''}">${l}</a>`).join('')}
+      <div class="me">${esc(me.name)}<br><span style="opacity:.7">${ROLES[me.role]}</span><br><br><button class="small" id="pw" ${S.demo ? 'hidden' : ''}>Password</button> <button class="small" id="out">Sign out</button></div></nav><main></main></div>`;
+    $('#out').onclick = async () => { await S.logout(); $('#toast').hidden = true; loginScreen(); };
+    $('#pw').onclick = () => form('Change my password', '<label>New password (8+ characters)<input name="p" type="password" minlength="8" required></label>', (v) => S.changePassword(v.p));
+    const views = { dashboard, contacts, contact: profile, pipeline, inventory, admin };
+    (views[page] || dashboard)($('main'), id);
+  }
+
+  // Side drawer form used by all add/edit actions.
+  function form(title, body, submit, extra) {
+    const d = $('#drawer'); d.hidden = false;
+    d.innerHTML = `<div class="head"><h2>${esc(title)}</h2><button type="button" data-x>Close</button></div><form>${body}<div class="row"><button class="primary">Save</button></div></form>`;
+    $('[data-x]', d).onclick = () => (d.hidden = true);
+    $('form', d).onsubmit = async (e) => {
+      e.preventDefault();
+      const v = Object.fromEntries(new FormData(e.target));
+      if (await act(() => submit(v), 'Saved')) d.hidden = true;
+    };
+    extra?.(d);
+  }
+
+  function dashboard(el) {
+    const active = D.deals.filter(open), m = new Date().toISOString().slice(0, 7);
+    const closing = active.filter((d) => d.expected_close_date?.slice(0, 7) === m);
+    const items = [
+      ...D.tasks.filter((t) => !t.done && new Date(t.due_at) < new Date()).map((t) => ['Overdue task', 'bad', `${t.title} · due ${when(t.due_at)}`, t.contact_id]),
+      ...active.filter((d) => missingDocs(d).length && ['under_contract', 'compliance_review'].includes(d.stage)).map((d) => ['Missing docs', 'warn', `${d.title} · ${missingDocs(d).length} not approved`, d.contact_id]),
+      ...active.filter(stale).map((d) => ['Stale deal', 'warn', `${d.title} · last activity ${day(d.last_activity_at)}`, d.contact_id]),
+    ];
+    const upcoming = D.tasks.filter((t) => !t.done && new Date(t.due_at) >= new Date()).sort((a, b) => a.due_at.localeCompare(b.due_at)).slice(0, 8);
+    const taskRow = (t) => `<p>${esc(t.title)} — <a class="link" href="#contact/${esc(t.contact_id)}">${esc(fullName(byId('contacts', t.contact_id)))}</a> <span class="muted">${when(t.due_at)}</span></p>`;
+    el.innerHTML = `<div class="head"><h1>Executive Dashboard</h1></div>
+      <div class="grid" style="margin-bottom:14px">
+        <div class="card kpi">Total Active Deals<b>${active.length}</b></div>
+        <div class="card kpi">Pipeline Volume<b>${money(active.reduce((s, d) => s + +d.deal_value, 0))}</b></div>
+        <div class="card kpi">Closing This Month<b>${closing.length}</b><span class="muted">${money(closing.reduce((s, d) => s + +d.deal_value, 0))}</span></div>
+      </div>
+      <div class="card"><h2>Monthly revenue (commission on Closed Won)</h2><div style="height:220px"><canvas id="rev"></canvas></div></div>
+      <div class="card"><h2>Action Required (${items.length})</h2>${items.map(([k, c, t, cid]) => `<p>${pill(k, c)} <a class="link" href="#contact/${esc(cid)}">${esc(t)} · ${esc(fullName(byId('contacts', cid)))}</a></p>`).join('') || '<p class="muted">Nothing pending.</p>'}</div>
+      <div class="card"><h2>Upcoming follow-ups</h2>${upcoming.map(taskRow).join('') || '<p class="muted">None.</p>'}</div>
+      ${isMgr() ? `<div class="card table"><h2>Agent follow-up progress</h2><table><tr><th>Agent</th><th>Leads</th><th>Not yet contacted</th><th>Open deals</th><th>Overdue tasks</th><th>Won</th></tr>
+        ${D.users.filter((u) => u.role !== 'tc').map((u) => { const cs = D.contacts.filter((c) => c.assigned_agent_id === u.id), ds = D.deals.filter((d) => d.assigned_agent_id === u.id);
+          return `<tr><td>${esc(u.name)}</td><td>${cs.length}</td><td>${cs.filter((c) => !c.last_contacted_at).length}</td><td>${ds.filter(open).length}</td><td>${D.tasks.filter((t) => t.assigned_agent_id === u.id && !t.done && new Date(t.due_at) < new Date()).length}</td><td>${ds.filter((d) => d.stage === 'closed_won').length}</td></tr>`; }).join('')}</table></div>` : ''}`;
+    if (window.Chart) {
+      const months = [...Array(6)].map((_, i) => { const x = new Date(); x.setDate(1); x.setMonth(x.getMonth() - 5 + i); return x; });
+      const key = (x) => x.getFullYear() * 12 + x.getMonth();
+      chart?.destroy();
+      chart = new Chart($('#rev'), { type: 'bar', data: { labels: months.map((x) => x.toLocaleString('en-GB', { month: 'short', year: '2-digit' })),
+        datasets: [{ label: 'EGP', backgroundColor: '#1d4ed8', data: months.map((x) => D.deals.filter((d) => d.stage === 'closed_won' && key(new Date(d.closed_at)) === key(x)).reduce((s, d) => s + +d.estimated_gci, 0)) }] },
+        options: { maintainAspectRatio: false, animation: false, plugins: { legend: { display: false } } } });
+    }
+  }
+
+  const filtered = () => D.contacts.filter((c) => {
+    const text = `${fullName(c)} ${c.phone || ''} ${c.email || ''} ${c.tags || ''}`.toLowerCase();
+    return text.includes(filters.q.toLowerCase()) && (!filters.source || c.lead_source === filters.source) &&
+      (!filters.agent || (c.assigned_agent_id || 'none') === filters.agent) && (!filters.status || contactStatus(c)[0] === filters.status);
+  }).sort((a, b) => b.created_at.localeCompare(a.created_at));
+
+  function contacts(el) {
+    const statuses = Object.fromEntries(['', 'New', 'Contacted', 'In pipeline', 'Client', 'Lost'].map((s) => [s, s || 'All statuses']));
+    el.innerHTML = `<div class="head"><h1>Leads &amp; Contacts</h1><div class="row">
+        ${isMgr() ? '<button class="primary" id="add">+ Quick add lead</button><button id="imp">Import CSV / TXT / Excel</button><input type="file" id="file" accept=".csv,.txt,.tsv,.xlsx,.xls" hidden>' : ''}
+        <button data-exp="xlsx">Export Excel</button><button data-exp="csv">CSV</button><button data-exp="txt">Notepad</button></div></div>
+      <div class="card"><div class="row"><input id="q" placeholder="Search name, phone, email, tag" value="${esc(filters.q)}">
+        <select id="source">${opts({ ...sources(), '': 'All sources' }, filters.source)}</select>
+        ${isMgr() ? `<select id="agent">${opts({ ...agents('All agents'), none: 'Unassigned' }, filters.agent)}</select>` : ''}
+        <select id="status">${opts(statuses, filters.status)}</select></div><div id="list"></div></div>`;
+    const draw = () => {
+      const rows = filtered(), shown = rows.slice(0, 200);
+      $('#list').innerHTML = `<p class="muted">${rows.length} contacts${rows.length > 200 ? ' (first 200 shown; narrow the search)' : ''}</p>
+        ${isMgr() ? `<div class="row"><select id="bulk">${opts(agents('Assign selected to…'))}</select></div>` : ''}
+        <div class="table"><table><tr>${isMgr() ? '<th><input type="checkbox" id="all"></th>' : ''}<th>Name</th><th>Phone</th><th>Source</th><th>Status</th><th>Assigned to</th><th>Last contact</th></tr>
+        ${shown.map((c) => `<tr>${isMgr() ? `<td><input type="checkbox" class="pick" value="${esc(c.id)}"></td>` : ''}<td><a class="link" href="#contact/${esc(c.id)}">${esc(fullName(c))}</a></td><td>${esc(c.phone)}</td>
+          <td>${c.lead_source ? pill(c.lead_source) : ''}</td><td>${pill(...contactStatus(c))}</td><td>${esc(userName(c.assigned_agent_id))}</td><td>${when(c.last_contacted_at)}</td></tr>`).join('')}</table></div>`;
+      if (!isMgr()) return;
+      $('#all').onchange = (e) => document.querySelectorAll('.pick').forEach((x) => (x.checked = e.target.checked));
+      $('#bulk').onchange = (e) => {
+        const ids = [...document.querySelectorAll('.pick:checked')].map((x) => x.value), to = e.target.value;
+        if (!ids.length || !to) return toast('Tick some leads first', true);
+        act(async () => { for (const id of ids) await S.update('contacts', id, { assigned_agent_id: to }); }, `${ids.length} leads assigned`);
+      };
+    };
+    draw();
+    ['q', 'source', 'agent', 'status'].forEach((k) => { const x = $('#' + k); if (x) x.oninput = () => { filters[k] = x.value; draw(); }; });
+    if (isMgr()) {
+      $('#add').onclick = () => contactForm();
+      $('#imp').onclick = () => $('#file').click();
+      $('#file').onchange = (e) => importFile(e.target.files[0]);
+    }
+    document.querySelectorAll('[data-exp]').forEach((b) => (b.onclick = () => exportFile(b.dataset.exp)));
+  }
+
+  function contactForm(c = {}) {
+    form(c.id ? 'Edit contact' : 'New lead', `
+      <label>First name<input name="first_name" required value="${esc(c.first_name)}"></label>
+      <label>Last name<input name="last_name" value="${esc(c.last_name)}"></label>
+      <label>Phone<input name="phone" value="${esc(c.phone)}"></label>
+      <label>Email<input name="email" type="email" value="${esc(c.email)}"></label>
+      <label>Type<select name="contact_type">${opts(TYPES, c.contact_type || 'prospect')}</select></label>
+      <label>Lead source<select name="lead_source">${opts(sources(c.lead_source), c.lead_source)}</select></label>
+      ${isMgr() ? `<label>Assigned to<select name="assigned_agent_id">${opts(agents(), c.assigned_agent_id)}</select></label>` : ''}
+      <label>Tags<input name="tags" value="${esc(c.tags)}"></label>`,
+    (v) => {
+      if ('assigned_agent_id' in v) v.assigned_agent_id ||= null;
+      if (!c.id && v.phone && D.contacts.some((x) => x.phone === v.phone.trim())) throw new Error('A lead with this phone already exists');
+      return c.id ? S.update('contacts', c.id, v) : S.insert('contacts', v);
+    });
+  }
+
+  const COLS = ['first_name', 'last_name', 'phone', 'email', 'contact_type', 'lead_source', 'tags'];
+  async function importFile(file) {
+    if (!file) return;
+    try {
+      const text = /\.(csv|txt|tsv)$/i.test(file.name);
+      const wb = text ? XLSX.read((await file.text()).replace(/^\uFEFF/, ''), { type: 'string', raw: true }) : XLSX.read(await file.arrayBuffer());
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '', raw: false });
+      const seen = new Set(D.contacts.map((c) => c.phone).filter(Boolean));
+      const good = [];
+      for (const r of rows) {
+        const n = Object.fromEntries(Object.entries(r).map(([k, v]) => [k.trim().toLowerCase().replace(/[ -]+/g, '_'), String(v).trim()]));
+        if (!n.first_name && n.name) [n.first_name, ...n.rest] = n.name.split(/\s+/), (n.last_name = n.rest.join(' '));
+        if (!n.first_name || (n.phone && seen.has(n.phone))) continue;
+        seen.add(n.phone);
+        const c = Object.fromEntries(COLS.map((k) => [k, n[k] || (k === 'last_name' ? '' : null)]));
+        if (!TYPES[c.contact_type]) c.contact_type = 'prospect';
+        good.push(c);
+      }
+      if (!good.length) return toast('No new rows. Columns needed: first_name (or name), phone. Duplicated phones are skipped.', true);
+      if (!confirm(`Import ${good.length} leads (unassigned)? ${rows.length - good.length} rows skipped.`)) return;
+      let done = 0;
+      await act(async () => { for (const c of good) { await S.insert('contacts', c); done++; } }, `${good.length} leads imported`);
+      if (done < good.length) toast(`Only ${done} of ${good.length} imported`, true);
+    } catch (e) { toast('Could not read the file: ' + e.message, true); }
+    finally { const f = $('#file'); if (f) f.value = ''; }
+  }
+
+  function exportFile(kind) {
+    // A leading =,+,-,@ would run as a formula in Excel, so neutralise it.
+    const safe = (v) => (/^[=+\-@\t\r]/.test(v || '') ? "'" + v : v || '');
+    const rows = filtered().map((c) => ({ ...Object.fromEntries(COLS.map((k) => [k, safe(c[k])])), assigned_to: safe(userName(c.assigned_agent_id)), status: contactStatus(c)[0] }));
+    if (!rows.length) return toast('Nothing to export', true);
+    const ws = XLSX.utils.json_to_sheet(rows);
+    if (kind === 'xlsx') { const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Leads'); return XLSX.writeFile(wb, 'leads.xlsx'); }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\uFEFF' + XLSX.utils.sheet_to_csv(ws, { FS: kind === 'txt' ? '\t' : ',' })], { type: 'text/plain;charset=utf-8' }));
+    a.download = 'leads.' + kind; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  function profile(el, id) {
+    const c = byId('contacts', id);
+    if (!c) return (el.innerHTML = '<div class="card">Contact not found, or not assigned to you.</div>');
+    const deals = D.deals.filter((d) => d.contact_id === id);
+    const docs = D.compliance_docs.filter((x) => deals.some((d) => d.id === x.deal_id));
+    const acts = D.activities.filter((a) => a.contact_id === id).sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const tasks = D.tasks.filter((t) => t.contact_id === id).sort((a, b) => a.done - b.done || a.due_at.localeCompare(b.due_at));
+    const assets = D.assets.filter((a) => a.contact_id === id);
+    const canEdit = me.role !== 'tc';
+    el.innerHTML = `<div class="head"><div><h1>${esc(fullName(c))}</h1><span class="muted">${esc(TYPES[c.contact_type])} · Assigned to ${esc(userName(c.assigned_agent_id))}</span></div>
+      <div class="row">${canEdit ? '<button id="edit">Edit</button><button id="newdeal">+ Deal</button>' : ''}<button id="task">+ Task</button>${isSuper() ? '<button class="danger" id="del">Delete</button>' : ''}</div></div>
+      <div class="card">${pill(...contactStatus(c))} ${c.lead_source ? pill(c.lead_source) : ''} ${(c.tags || '').split(',').filter((t) => t.trim()).map((t) => pill(t.trim(), 'info')).join(' ')}
+        <p>Phone: ${esc(c.phone) || '—'} &nbsp; Email: ${esc(c.email) || '—'} &nbsp; Last contact: ${when(c.last_contacted_at)}</p></div>
+      <div class="card"><h2>Deals</h2>${deals.map((d) => `<p><a class="link" data-deal="${esc(d.id)}">${esc(d.title)}</a> ${pill(STAGES[d.stage])} ${money(d.deal_value)}</p>`).join('') || '<p class="muted">No deals yet.</p>'}</div>
+      <div class="card table"><h2>Compliance documents</h2><table>${docs.map((x) => `<tr><td>${esc(x.doc_name)}<div class="muted">${esc(byId('deals', x.deal_id).title)}</div></td>
+        <td>${pill(x.status.replace('_', ' '), { approved: 'good', rejected: 'bad', missing: 'warn', pending_review: 'info' }[x.status])}</td>
+        <td>${/^https?:\/\//i.test(x.file_url || '') ? `<a class="link" target="_blank" rel="noopener" href="${esc(x.file_url)}">Open file</a>` : ''}</td>
+        <td><button class="small" data-doc="${esc(x.id)}">Update</button></td></tr>`).join('')}</table></div>
+      <div class="card"><h2>Tasks</h2>${tasks.map((t) => `<p><label style="display:inline;font-size:14px;color:inherit"><input type="checkbox" style="display:inline;width:auto" data-task="${esc(t.id)}" ${t.done ? 'checked' : ''}> ${esc(t.title)}</label> <span class="muted">${when(t.due_at)}</span> ${!t.done && new Date(t.due_at) < new Date() ? pill('overdue', 'bad') : ''}</p>`).join('') || '<p class="muted">No tasks.</p>'}</div>
+      ${settings().assets_enabled ? `<div class="card"><h2>Properties / Policies / Portfolios</h2>${assets.map((a) => `<p>${pill(a.kind)} ${esc(a.name)} — ${money(a.value)} <span class="muted">${esc(a.status)}</span></p>`).join('') || '<p class="muted">None linked.</p>'}${canEdit ? '<button class="small" id="asset">+ Add</button>' : ''}</div>` : ''}
+      <div class="card"><h2>Notes &amp; activity timeline</h2><form id="log" class="row"><select name="type">${opts({ call: 'Call', email: 'Email', sms: 'SMS / WhatsApp', meeting: 'Meeting', note: 'Note' })}</select>
+        <select name="deal_id">${opts({ '': 'General', ...Object.fromEntries(deals.map((d) => [d.id, d.title])) })}</select>
+        <input name="summary" required placeholder="What happened?" style="flex:1;min-width:200px"><button class="primary">Log</button></form><br>
+        <div class="timeline">${acts.map((a) => `<div>${pill(a.type.replace('_', ' '))} ${esc(a.summary)}<div class="muted">${when(a.created_at)} · ${esc(byId('users', a.user_id)?.name || 'System')}</div></div>`).join('') || '<p class="muted">No activity yet.</p>'}</div></div>`;
+    $('#log').onsubmit = (e) => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target)); v.deal_id ||= null; act(() => S.insert('activities', { ...v, contact_id: id, user_id: me.id }), 'Logged'); };
+    if (canEdit) { $('#edit').onclick = () => contactForm(c); $('#newdeal').onclick = () => dealForm({ contact_id: id }); }
+    $('#task').onclick = () => form('New task', '<label>Task<input name="title" required></label><label>Due<input name="due_at" type="datetime-local" required></label>',
+      (v) => S.insert('tasks', { title: v.title, due_at: new Date(v.due_at).toISOString(), contact_id: id, assigned_agent_id: c.assigned_agent_id, done: false }));
+    if (isSuper()) $('#del').onclick = async () => { if (confirm('Delete this contact with all deals and history?') && (await act(() => S.remove('contacts', id), 'Deleted'))) location.hash = '#contacts'; };
+    el.querySelectorAll('[data-task]').forEach((x) => (x.onchange = () => act(() => S.update('tasks', x.dataset.task, { done: x.checked }))));
+    el.querySelectorAll('[data-deal]').forEach((x) => (x.onclick = () => dealForm(byId('deals', x.dataset.deal))));
+    el.querySelectorAll('[data-doc]').forEach((x) => (x.onclick = () => {
+      const doc = byId('compliance_docs', x.dataset.doc);
+      const st = { missing: 'Missing', pending_review: 'Pending review', ...(me.role === 'agent' ? {} : { approved: 'Approved', rejected: 'Rejected' }) };
+      form(doc.doc_name, `<label>Status<select name="status">${opts(st, doc.status)}</select></label><label>File link (https://…)<input name="file_url" type="url" value="${esc(doc.file_url)}"></label>`,
+        (v) => S.update('compliance_docs', doc.id, { status: v.status, file_url: v.file_url || null }));
+    }));
+    if ($('#asset')) $('#asset').onclick = () => form('Add asset', `<label>Kind<select name="kind">${opts({ portfolio: 'Portfolio', policy: 'Policy', listing: 'Listing / Property' })}</select></label><label>Name<input name="name" required></label><label>Value (EGP)<input name="value" type="number" min="0" step="any" value="0"></label>`,
+      (v) => S.insert('assets', { ...v, value: +v.value, contact_id: id, status: 'active' }));
+  }
+
+  // Moving to Closed Won / Lost may need a reason; the database enforces the same rules.
+  async function move(d, stage) {
+    if (!d || d.stage === stage) return;
+    const patch = { stage };
+    if (stage === 'closed_won' && (missingDocs(d).length || !D.compliance_docs.some((x) => x.deal_id === d.id && x.required))) {
+      if (isMgr()) {
+        const why = prompt(`${missingDocs(d).length} required document(s) are not approved.\nAdmin override: type the reason, or Cancel.`);
+        if (!why?.trim()) return render();
+        patch.gate_override_reason = why.trim();
+      }
+    }
+    if (stage === 'closed_lost') { const why = prompt('Why was it lost?'); if (why === null) return render(); patch.lost_reason = why; }
+    await act(() => S.update('deals', d.id, patch), 'Moved to ' + STAGES[stage]);
+  }
+
+  function dealForm(d = {}) {
+    const people = Object.fromEntries(D.contacts.map((c) => [c.id, fullName(c)]));
+    const lock = d.id && me.role === 'tc' ? 'readonly' : '';
+    form(d.id ? 'Deal' : 'New deal', `
+      <label>Title<input name="title" required value="${esc(d.title)}" ${lock}></label>
+      ${d.id ? '' : `<label>Contact<select name="contact_id" required>${opts(people, d.contact_id)}</select></label>`}
+      <label>Stage<select name="stage">${opts(STAGES, d.stage || 'new_lead')}</select></label>
+      <label>Deal value / expected investment (EGP)<input name="deal_value" type="number" min="0" step="any" value="${esc(d.deal_value ?? 0)}" ${lock}></label>
+      <label>Commission rate %<input name="commission_rate_pct" type="number" min="0" step="any" value="${esc(d.commission_rate_pct ?? 0)}" ${lock}></label>
+      <label>Expected close<input name="expected_close_date" type="date" value="${esc(d.expected_close_date)}"></label>
+      <label>Priority<select name="priority">${opts({ low: 'Low', medium: 'Medium', high: 'High' }, d.priority || 'medium')}</select></label>
+      <label>Lost reason<input name="lost_reason" value="${esc(d.lost_reason)}"></label>
+      ${isMgr() ? '<label>Compliance override reason (only if closing with unapproved documents)<input name="gate_override_reason"></label>' : ''}`,
+    (v) => {
+      const p = { ...v, deal_value: +v.deal_value, commission_rate_pct: +v.commission_rate_pct, expected_close_date: v.expected_close_date || null, lost_reason: v.lost_reason || null };
+      if (!p.gate_override_reason) delete p.gate_override_reason;
+      if (d.id) return S.update('deals', d.id, p);
+      return S.insert('deals', { ...p, assigned_agent_id: byId('contacts', p.contact_id).assigned_agent_id });
+    });
+  }
+
+  function pipeline(el) {
+    const card = (d) => `<div class="deal" draggable="true" data-id="${esc(d.id)}"><a class="link" data-open="${esc(d.id)}">${esc(d.title)}</a>
+      <div>${money(d.deal_value)} ${pill(d.priority, d.priority === 'high' ? 'bad' : '')}</div><div class="muted">${esc(userName(d.assigned_agent_id))} · close ${day(d.expected_close_date)}</div>
+      ${stale(d) ? pill(`⚠ no activity ${settings().stale_days}+ days`, 'warn') : ''}<select data-move="${esc(d.id)}" aria-label="Stage">${opts(STAGES, d.stage)}</select></div>`;
+    el.innerHTML = `<div class="head"><h1>Deal Pipeline</h1><div class="row">${me.role !== 'tc' ? '<button class="primary" id="add">+ Deal</button>' : ''}<button id="view">${listView ? 'Board view' : 'List view'}</button></div></div>
+      ${listView ? `<div class="card table"><table><tr><th>Deal</th><th>Contact</th><th>Stage</th><th>Value</th><th>Est. commission</th><th>Agent</th><th>Close</th></tr>
+        ${D.deals.map((d) => `<tr><td><a class="link" data-open="${esc(d.id)}">${esc(d.title)}</a> ${stale(d) ? pill('stale', 'warn') : ''}</td><td><a class="link" href="#contact/${esc(d.contact_id)}">${esc(fullName(byId('contacts', d.contact_id)))}</a></td>
+          <td><select data-move="${esc(d.id)}">${opts(STAGES, d.stage)}</select></td><td>${money(d.deal_value)}</td><td>${money(d.estimated_gci)}</td><td>${esc(userName(d.assigned_agent_id))}</td><td>${day(d.expected_close_date)}</td></tr>`).join('')}</table></div>`
+      : `<div class="board">${Object.entries(STAGES).map(([k, l]) => { const ds = D.deals.filter((d) => d.stage === k); return `<div class="col" data-stage="${k}"><h3>${l} (${ds.length})<div class="muted">${money(ds.reduce((s, d) => s + +d.deal_value, 0))}</div></h3>${ds.map(card).join('')}</div>`; }).join('')}</div>`}`;
+    $('#view').onclick = () => { listView = !listView; render(); };
+    if ($('#add')) $('#add').onclick = () => dealForm();
+    el.querySelectorAll('[data-open]').forEach((x) => (x.onclick = () => dealForm(byId('deals', x.dataset.open))));
+    el.querySelectorAll('[data-move]').forEach((x) => (x.onchange = () => move(byId('deals', x.dataset.move), x.value)));
+    el.querySelectorAll('.deal').forEach((x) => (x.ondragstart = (e) => e.dataTransfer.setData('text/plain', x.dataset.id)));
+    el.querySelectorAll('.col').forEach((col) => {
+      col.ondragover = (e) => { e.preventDefault(); col.classList.add('over'); };
+      col.ondragleave = () => col.classList.remove('over');
+      col.ondrop = (e) => { e.preventDefault(); col.classList.remove('over'); move(byId('deals', e.dataTransfer.getData('text/plain')), col.dataset.stage); };
+    });
+  }
+
+  function inventory(el) {
+    el.innerHTML = `<div class="head"><h1>Inventory / Assets</h1></div><div class="card table"><table><tr><th>Name</th><th>Kind</th><th>Client</th><th>Value</th><th>Status</th></tr>
+      ${D.assets.map((a) => `<tr><td>${esc(a.name)}</td><td>${pill(a.kind)}</td><td><a class="link" href="#contact/${esc(a.contact_id)}">${esc(fullName(byId('contacts', a.contact_id)))}</a></td><td>${money(a.value)}</td><td>${esc(a.status)}</td></tr>`).join('')}</table>
+      <p class="muted">Add assets from a contact's profile.</p></div>`;
+  }
+
+  function admin(el) {
+    if (!isMgr()) return dashboard(el);
+    const s = settings();
+    el.innerHTML = `<div class="head"><h1>Admin &amp; Settings</h1>${isSuper() ? '<button class="primary" id="adduser">+ Team member</button>' : ''}</div>
+      <div class="card table"><h2>Team</h2><table><tr><th>Name</th><th>Email</th><th>Role</th><th>License</th><th>Status</th><th></th></tr>
+        ${D.users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${ROLES[u.role]}</td><td>${esc(u.license_number)}</td><td>${pill(u.status, u.status === 'active' ? 'good' : 'bad')}</td>
+          <td>${isSuper() ? `<button class="small" data-u="${esc(u.id)}">Edit</button> <button class="small" data-pw="${esc(u.id)}">Reset password</button> ${u.id !== me.id ? `<button class="small danger" data-rm="${esc(u.id)}">Delete</button>` : ''}` : ''}</td></tr>`).join('')}</table></div>
+      <div class="card"><h2>Lead sources</h2><div class="row">${D.lead_sources.map((x) => `<span class="pill">${esc(x.name)} <a class="link" data-src="${esc(x.id)}">×</a></span>`).join('')}</div>
+        <br><form id="src" class="row"><input name="name" required placeholder="New source"><button>Add</button></form></div>
+      <div class="card"><h2>Follow-up rules</h2><form id="rules">
+        <label>"Initial Outreach" task due after (hours)<input name="followup_hours" type="number" min="1" value="${s.followup_hours}"></label>
+        <label>Flag a deal as stale after (days without activity)<input name="stale_days" type="number" min="1" value="${s.stale_days}"></label>
+        <label>Required documents for new deals (one per line)<textarea name="required_docs" rows="6">${esc(s.required_docs.join('\n'))}</textarea></label>
+        <label>Inventory / Assets screen<select name="assets_enabled">${opts({ yes: 'Shown', no: 'Hidden' }, s.assets_enabled ? 'yes' : 'no')}</select></label>
+        <button class="primary">Save rules</button></form></div>
+      ${S.demo ? '<button id="reset">Reset demo data</button>' : ''}`;
+    $('#src').onsubmit = (e) => { e.preventDefault(); act(() => S.insert('lead_sources', { name: e.target.name.value.trim() })); };
+    $('#rules').onsubmit = (e) => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target));
+      act(() => S.update('app_settings', 1, { followup_hours: +v.followup_hours, stale_days: +v.stale_days, assets_enabled: v.assets_enabled === 'yes', required_docs: v.required_docs.split('\n').map((x) => x.trim()).filter(Boolean) }), 'Rules saved'); };
+    el.querySelectorAll('[data-src]').forEach((x) => (x.onclick = () => act(() => S.remove('lead_sources', x.dataset.src))));
+    if (S.demo) $('#reset').onclick = () => { S.reset(); loginScreen(); };
+    if (!isSuper()) return;
+    const pwField = '<label>Password (8+ characters)<input name="password" type="text" minlength="8" required></label>';
+    $('#adduser').onclick = () => form('New team member', `<label>Name<input name="name" required></label><label>Email<input name="email" type="email" required></label>${S.demo ? '' : pwField}
+      <label>Role<select name="role">${opts(ROLES, 'agent')}</select></label><label>License number<input name="license_number"></label>`, (v) => S.manageUser({ action: 'create', ...v }));
+    el.querySelectorAll('[data-u]').forEach((x) => (x.onclick = () => { const u = byId('users', x.dataset.u);
+      form('Edit team member', `<label>Name<input name="name" required value="${esc(u.name)}"></label><label>License number<input name="license_number" value="${esc(u.license_number)}"></label>
+        <label>Role<select name="role">${opts(ROLES, u.role)}</select></label><label>Status<select name="status">${opts({ active: 'Active', inactive: 'Inactive' }, u.status)}</select></label>`, (v) => S.update('users', u.id, v)); }));
+    el.querySelectorAll('[data-pw]').forEach((x) => (x.onclick = () => S.demo ? toast('Passwords are not used in demo mode', true) : form('Set a new password', pwField, (v) => S.manageUser({ action: 'password', id: x.dataset.pw, ...v }))));
+    el.querySelectorAll('[data-rm]').forEach((x) => (x.onclick = () => confirm('Delete this account? Their leads become Unassigned.') && act(() => S.manageUser({ action: 'delete', id: x.dataset.rm }), 'Deleted')));
+  }
+
+  window.addEventListener('hashchange', () => { $('#drawer').hidden = true; if (D && me) refresh(); });
+  refresh().catch((e) => { loginScreen(); toast(e.message, true); });
+})();

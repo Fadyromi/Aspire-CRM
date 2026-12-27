@@ -1,0 +1,198 @@
+// Data layer: the same small interface for Supabase (real) and Demo (browser only).
+(function () {
+  const TABLES = ['users', 'lead_sources', 'app_settings', 'contacts', 'deals', 'activities', 'compliance_docs', 'tasks', 'assets'];
+  const cfg = window.CRM_CONFIG || {};
+
+  function supabaseStore() {
+    const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
+    const must = ({ data, error }) => { if (error) throw new Error(error.message); return data; };
+    const changed = (r) => { const d = must(r); if (!d.length) throw new Error('Not allowed'); return d[0]; };
+    async function all(t) {
+      let out = [];
+      for (let from = 0; ; from += 1000) {
+        const page = must(await sb.from(t).select('*').order('id').range(from, from + 999));
+        out = out.concat(page);
+        if (page.length < 1000) return out;
+      }
+    }
+    return {
+      demo: false,
+      async userId() { return (await sb.auth.getSession()).data.session?.user.id || null; },
+      async login(email, password) { must(await sb.auth.signInWithPassword({ email, password })); },
+      async logout() { await sb.auth.signOut(); },
+      async changePassword(password) { must(await sb.auth.updateUser({ password })); },
+      async load() { const rows = await Promise.all(TABLES.map(all)); return Object.fromEntries(TABLES.map((t, i) => [t, rows[i]])); },
+      async insert(t, row) { return changed(await sb.from(t).insert(row).select()); },
+      async update(t, id, patch) { return changed(await sb.from(t).update(patch).eq('id', id).select()); },
+      async remove(t, id) { changed(await sb.from(t).delete().eq('id', id).select()); },
+      async manageUser(body) {
+        const { data, error } = await sb.functions.invoke('manage-users', { body });
+        if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch (e) {} throw new Error(m); }
+        if (data?.error) throw new Error(data.error);
+      },
+    };
+  }
+
+  // Demo mode imitates the database rules so you can try each role. It is NOT secure.
+  function demoStore() {
+    const KEY = 'bbb-crm-demo-v1';
+    const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    const now = () => new Date().toISOString();
+    const ago = (days) => new Date(Date.now() - days * 864e5).toISOString();
+    let db, me = null;
+    try { db = JSON.parse(localStorage.getItem(KEY)); me = localStorage.getItem(KEY + '-me'); } catch (e) {}
+    const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); me ? localStorage.setItem(KEY + '-me', me) : localStorage.removeItem(KEY + '-me'); } catch (e) {} };
+    const row = (t, o) => { const r = { id: uid(), created_at: now(), updated_at: now(), ...o }; db[t].push(r); return r; };
+    const find = (t, id) => db[t].find((r) => r.id === id);
+    const user = () => db.users.find((u) => u.id === me && u.status === 'active');
+    const role = () => user()?.role;
+    const manager = () => ['super_admin', 'admin'].includes(role());
+    const tcSees = (d) => !['closed_won', 'closed_lost'].includes(d.stage) || d.closed_at > ago(30);
+    const seesDeal = (d) => !!d && (manager() || (role() === 'agent' && d.assigned_agent_id === me) || (role() === 'tc' && tcSees(d)));
+    const seesContact = (c) => !!c && (manager() || (role() === 'agent' && c.assigned_agent_id === me) || (role() === 'tc' && db.deals.some((d) => d.contact_id === c.id && tcSees(d))));
+    const deny = (m) => { throw new Error(m || 'Not allowed'); };
+
+    function addDeal(o) {
+      const d = row('deals', { stage: 'new_lead', deal_value: 0, commission_rate_pct: 0, priority: 'medium', last_activity_at: now(), ...o });
+      d.estimated_gci = Math.round(d.deal_value * d.commission_rate_pct) / 100;
+      d.closed_at = d.stage.startsWith('closed') ? d.closed_at || now() : null;
+      db.app_settings[0].required_docs.forEach((n) => row('compliance_docs', { deal_id: d.id, doc_name: n, required: true, status: 'missing' }));
+      return d;
+    }
+    function addContact(o) {
+      const c = row('contacts', { contact_type: 'prospect', ...o });
+      row('tasks', { contact_id: c.id, assigned_agent_id: c.assigned_agent_id, title: 'Initial Outreach', done: false, due_at: new Date(Date.now() + db.app_settings[0].followup_hours * 36e5).toISOString() });
+      return c;
+    }
+    function addActivity(a) {
+      const r = row('activities', a);
+      if (['call', 'email', 'sms', 'meeting'].includes(r.type)) find('contacts', r.contact_id).last_contacted_at = r.created_at;
+      db.deals.filter((d) => (r.deal_id ? d.id === r.deal_id : d.contact_id === r.contact_id)).forEach((d) => (d.last_activity_at = r.created_at));
+      return r;
+    }
+
+    function seed() {
+      db = Object.fromEntries(TABLES.map((t) => [t, []]));
+      const person = (id, name, email, r) => db.users.push({ id, name, email, role: r, status: 'active', license_number: '' });
+      person('u1', 'Managing Broker', 'manager@demo.local', 'super_admin');
+      person('u2', 'Demo Agent', 'agent@demo.local', 'agent');
+      person('u3', 'Demo Coordinator', 'tc@demo.local', 'tc');
+      db.app_settings.push({ id: 1, stale_days: 7, followup_hours: 2, assets_enabled: true, required_docs: ['National ID copy', 'Account opening agreement', 'KYC / investor profile', 'Risk disclosure acknowledgement', 'Unified investor code (MCDR)'] });
+      ['Facebook ad', 'Facebook reel', 'Seminar', 'WhatsApp', 'Referral', 'Website', 'Walk-in'].forEach((name) => row('lead_sources', { name }));
+      const names = ['Ahmed Hassan', 'Mona Adel', 'Karim Samir', 'Sara Mahmoud', 'Omar Fathy', 'Nour Ibrahim', 'Youssef Nabil', 'Hala Mostafa', 'Tamer Ezzat', 'Dina Sherif', 'Mahmoud Gamal', 'Rania Fouad', 'Hossam Ali', 'Laila Kamal', 'Amr Zaki'];
+      const src = ['Facebook ad', 'Facebook reel', 'Seminar', 'WhatsApp', 'Referral', 'Website'];
+      const stages = ['new_lead', 'contacted', 'qualified', 'proposal', 'under_contract', 'compliance_review', 'closed_won', 'closed_lost', 'closed_won', 'qualified'];
+      names.forEach((n, i) => {
+        const [first_name, last_name] = n.split(' ');
+        const agent = i < 11 ? 'u2' : i < 13 ? 'u1' : null;
+        const c = addContact({ first_name, last_name, email: `lead${i + 1}@example.com`, phone: '0100000' + String(i + 1).padStart(4, '0'), lead_source: src[i % 6], assigned_agent_id: agent, tags: i % 3 === 2 ? 'high net worth' : 'first-time investor' });
+        if (i >= 10) return;
+        const d = addDeal({ title: first_name + ' - investment account', contact_id: c.id, assigned_agent_id: 'u2', stage: stages[i], deal_value: 50000 * (i + 1), commission_rate_pct: 0.5, priority: ['low', 'medium', 'high'][i % 3], expected_close_date: new Date(Date.now() + i * 3 * 864e5).toISOString().slice(0, 10), lost_reason: stages[i] === 'closed_lost' ? 'Kept savings in bank certificates' : null, closed_at: i === 8 ? ago(40) : null });
+        const docs = db.compliance_docs.filter((x) => x.deal_id === d.id);
+        if (d.stage === 'closed_won') docs.forEach((x) => (x.status = 'approved'));
+        if (d.stage === 'compliance_review') docs[0].status = 'pending_review';
+        if (i === 1 || i === 4) d.last_activity_at = ago(10);
+        else addActivity({ contact_id: c.id, deal_id: d.id, user_id: 'u2', type: 'call', summary: 'Introduced free app and technical analysis' });
+      });
+      row('assets', { contact_id: db.contacts[6].id, kind: 'portfolio', name: 'EGX portfolio', value: 350000, status: 'active' });
+      me = null; save();
+    }
+    if (!db) seed();
+
+    function check(t, old, next) {
+      if (!user()) deny();
+      if (t === 'users' && role() !== 'super_admin') deny();
+      if (t === 'users' && old.id === me && (next.role !== old.role || next.status !== old.status)) deny('You cannot change your own role or status');
+      if (['lead_sources', 'app_settings'].includes(t) && !manager()) deny();
+      if (t === 'contacts') {
+        if (!old && !manager()) deny('Only admins can add leads');
+        if (old && (role() === 'tc' || !seesContact(old))) deny();
+        if (old && !manager() && next.assigned_agent_id !== old.assigned_agent_id) deny('Only admins can assign leads');
+      }
+      if (t === 'deals') {
+        if (old ? !seesDeal(old) : !(manager() || (role() === 'agent' && next.assigned_agent_id === me && seesContact(find('contacts', next.contact_id))))) deny();
+        if (old && !manager() && (next.contact_id !== old.contact_id || next.assigned_agent_id !== old.assigned_agent_id)) deny('Only admins can change lead routing');
+        if (old && role() === 'tc' && ['deal_value', 'commission_rate_pct', 'title'].some((k) => next[k] !== old[k])) deny('Transaction Coordinators cannot edit deal terms');
+        if (next.gate_override_reason && next.gate_override_reason !== old?.gate_override_reason && !manager()) deny('Only admins can override the compliance gate');
+        if (next.stage === 'closed_won' && old?.stage !== 'closed_won') {
+          const req = db.compliance_docs.filter((x) => x.deal_id === old?.id && x.required);
+          if (!old && !manager()) deny('Compliance gate: a new deal cannot start as Closed Won');
+          if ((!req.length || req.some((x) => x.status !== 'approved')) && !next.gate_override_reason?.trim()) deny('Compliance gate: all required documents must be approved before Closed Won');
+        }
+      }
+      if (t === 'compliance_docs') {
+        if (!seesDeal(find('deals', next.deal_id))) deny();
+        if (role() === 'agent') {
+          if (old?.status === 'approved') deny('Approved documents are locked');
+          if (['approved', 'rejected'].includes(next.status) && next.status !== old?.status) deny('Agents cannot approve or reject documents');
+        }
+      }
+      if (['activities', 'tasks', 'assets'].includes(t) && !seesContact(find('contacts', next.contact_id))) deny();
+      if (t === 'assets' && role() === 'tc') deny();
+    }
+
+    return {
+      demo: true,
+      async userId() { return me && find('users', me) ? me : null; },
+      async login(email) { const u = db.users.find((x) => x.email === email && x.status === 'active'); if (!u) deny('Unknown or inactive account'); me = u.id; save(); },
+      async logout() { me = null; save(); },
+      async changePassword() { deny('Passwords are not used in demo mode'); },
+      async load() {
+        if (!user()) return Object.fromEntries(TABLES.map((t) => [t, t === 'users' ? db.users.filter((u) => u.id === me) : []]));
+        const out = JSON.parse(JSON.stringify(db));
+        out.contacts = out.contacts.filter(seesContact);
+        out.deals = out.deals.filter(seesDeal);
+        const cs = new Set(out.contacts.map((c) => c.id));
+        ['activities', 'tasks', 'assets'].forEach((t) => (out[t] = out[t].filter((r) => cs.has(r.contact_id))));
+        out.compliance_docs = out.compliance_docs.filter((x) => seesDeal(find('deals', x.deal_id)));
+        return out;
+      },
+      async insert(t, o) {
+        check(t, null, o);
+        const r = t === 'contacts' ? addContact(o) : t === 'deals' ? addDeal(o) : t === 'activities' ? addActivity({ ...o, user_id: me }) : row(t, o);
+        save(); return r;
+      },
+      async update(t, id, patch) {
+        const old = t === 'app_settings' ? db.app_settings[0] : find(t, id);
+        if (!old) deny();
+        const next = { ...old, ...patch };
+        check(t, old, next);
+        if (t === 'deals') {
+          if (next.stage !== 'closed_won') next.gate_override_reason = null;
+          next.estimated_gci = Math.round(next.deal_value * next.commission_rate_pct) / 100;
+          next.closed_at = next.stage.startsWith('closed') ? (next.stage === old.stage ? old.closed_at : now()) : null;
+          if (next.stage !== old.stage) addActivity({ contact_id: old.contact_id, deal_id: id, user_id: me, type: 'status_change', summary: `Stage: ${old.stage} → ${next.stage}`.replace(/_/g, ' ') + (next.gate_override_reason ? ` (admin override: ${next.gate_override_reason})` : '') });
+          next.last_activity_at = old.last_activity_at;
+        }
+        if (t === 'contacts' && next.assigned_agent_id !== old.assigned_agent_id) {
+          db.deals.filter((d) => d.contact_id === id && !d.stage.startsWith('closed')).forEach((d) => (d.assigned_agent_id = next.assigned_agent_id));
+          db.tasks.filter((k) => k.contact_id === id && !k.done).forEach((k) => (k.assigned_agent_id = next.assigned_agent_id));
+        }
+        Object.assign(old, next, { updated_at: now() }); save(); return old;
+      },
+      async remove(t, id) {
+        if (role() !== 'super_admin' && !(t === 'lead_sources' && manager())) deny();
+        const drop = (table, fn) => (db[table] = db[table].filter((r) => !fn(r)));
+        drop(t, (r) => r.id === id);
+        if (t === 'contacts') ['deals', 'activities', 'tasks', 'assets'].forEach((x) => drop(x, (r) => r.contact_id === id));
+        drop('compliance_docs', (r) => !find('deals', r.deal_id));
+        save();
+      },
+      async manageUser(b) {
+        if (role() !== 'super_admin') deny('Super Admin only');
+        if (b.action === 'create') {
+          if (db.users.some((u) => u.email === b.email)) deny('Email already used');
+          row('users', { name: b.name, email: b.email, role: b.role, license_number: b.license_number, status: 'active' });
+        } else if (b.action === 'delete') {
+          if (b.id === me) deny('You cannot delete yourself');
+          db.users = db.users.filter((u) => u.id !== b.id);
+          [...db.contacts, ...db.deals, ...db.tasks].forEach((r) => { if (r.assigned_agent_id === b.id) r.assigned_agent_id = null; });
+        }
+        save();
+      },
+      reset() { seed(); },
+    };
+  }
+
+  window.Store = cfg.supabaseUrl && cfg.supabaseAnonKey ? supabaseStore() : demoStore();
+})();

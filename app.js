@@ -139,12 +139,22 @@
     const draw = () => {
       const rows = filtered(), shown = rows.slice(0, 200);
       $('#list').innerHTML = `<p class="muted">${rows.length} contacts${rows.length > 200 ? ' (first 200 shown; narrow the search)' : ''}</p>
-        ${isMgr() ? `<div class="row"><select id="bulk">${opts(agents('Assign selected to…'))}</select></div>` : ''}
+        ${isMgr() ? `<div class="row"><select id="bulk">${opts(agents('Assign selected to…'))}</select><button class="danger" id="delsel" disabled>Delete selected</button></div>` : ''}
         <div class="table"><table><tr>${isMgr() ? '<th><input type="checkbox" id="all"></th>' : ''}<th>Name</th><th>Phone</th><th>Source</th><th>Status</th><th>Assigned to</th><th>Last contact</th></tr>
         ${shown.map((c) => `<tr>${isMgr() ? `<td><input type="checkbox" class="pick" value="${esc(c.id)}"></td>` : ''}<td><a class="link" href="#contact/${esc(c.id)}">${esc(fullName(c))}</a></td><td>${esc(c.phone)}</td>
           <td>${c.lead_source ? pill(c.lead_source) : ''}</td><td>${pill(...contactStatus(c))}</td><td>${esc(userName(c.assigned_agent_id))}</td><td>${when(c.last_contacted_at)}</td></tr>`).join('')}</table></div>`;
       if (!isMgr()) return;
-      $('#all').onchange = (e) => document.querySelectorAll('.pick').forEach((x) => (x.checked = e.target.checked));
+      const picked = () => [...document.querySelectorAll('.pick:checked')].map((x) => x.value);
+      const count = () => { const n = picked().length; $('#delsel').disabled = !n; $('#delsel').textContent = n ? `Delete selected (${n})` : 'Delete selected'; };
+      $('#all').onchange = (e) => { document.querySelectorAll('.pick').forEach((x) => (x.checked = e.target.checked)); count(); };
+      document.querySelectorAll('.pick').forEach((x) => (x.onchange = count));
+      $('#delsel').onclick = async () => {
+        const ids = picked();
+        const n = D.deals.filter((d) => ids.includes(d.contact_id)).length;
+        if (!confirm(`Permanently delete ${ids.length} lead(s), with ${n} deal(s) and all their documents, notes and tasks?\nThis cannot be undone.`)) return;
+        let done = 0;
+        if (!(await act(async () => { for (const id of ids) { await S.remove('contacts', id); done++; } }, `${ids.length} lead(s) deleted`))) toast(`Only ${done} of ${ids.length} deleted`, true);
+      };
       $('#bulk').onchange = (e) => {
         const ids = [...document.querySelectorAll('.pick:checked')].map((x) => x.value), to = e.target.value;
         if (!ids.length || !to) return toast('Tick some leads first', true);
@@ -227,7 +237,7 @@
     const assets = D.assets.filter((a) => a.contact_id === id);
     const canEdit = me.role !== 'tc';
     el.innerHTML = `<div class="head"><div><h1>${esc(fullName(c))}</h1><span class="muted">${esc(TYPES[c.contact_type])} · Assigned to ${esc(userName(c.assigned_agent_id))}</span></div>
-      <div class="row">${canEdit ? '<button id="edit">Edit</button><button id="newdeal">+ Deal</button>' : ''}<button id="task">+ Task</button>${isSuper() ? '<button class="danger" id="del">Delete</button>' : ''}</div></div>
+      <div class="row">${canEdit ? '<button id="edit">Edit</button><button id="newdeal">+ Deal</button>' : ''}<button id="task">+ Task</button>${isMgr() ? '<button class="danger" id="del">Delete</button>' : ''}</div></div>
       <div class="card">${pill(...contactStatus(c))} ${c.lead_source ? pill(c.lead_source) : ''} ${(c.tags || '').split(',').filter((t) => t.trim()).map((t) => pill(t.trim(), 'info')).join(' ')}
         <p>Phone: ${esc(c.phone) || '—'} &nbsp; Email: ${esc(c.email) || '—'} &nbsp; Last contact: ${when(c.last_contacted_at)}</p></div>
       <div class="card"><h2>Deals</h2>${deals.map((d) => `<p><a class="link" data-deal="${esc(d.id)}">${esc(d.title)}</a> ${pill(STAGES[d.stage])} ${money(d.deal_value)}</p>`).join('') || '<p class="muted">No deals yet.</p>'}</div>
@@ -245,7 +255,7 @@
     if (canEdit) { $('#edit').onclick = () => contactForm(c); $('#newdeal').onclick = () => dealForm({ contact_id: id }); }
     $('#task').onclick = () => form('New task', '<label>Task<input name="title" required></label><label>Due<input name="due_at" type="datetime-local" required></label>',
       (v) => S.insert('tasks', { title: v.title, due_at: new Date(v.due_at).toISOString(), contact_id: id, assigned_agent_id: c.assigned_agent_id, done: false }));
-    if (isSuper()) $('#del').onclick = async () => { if (confirm('Delete this contact with all deals and history?') && (await act(() => S.remove('contacts', id), 'Deleted'))) location.hash = '#contacts'; };
+    if (isMgr()) $('#del').onclick = async () => { if (confirm('Delete this contact with all deals and history?') && (await act(() => S.remove('contacts', id), 'Deleted'))) location.hash = '#contacts'; };
     el.querySelectorAll('[data-task]').forEach((x) => (x.onchange = () => act(() => S.update('tasks', x.dataset.task, { done: x.checked }))));
     el.querySelectorAll('[data-deal]').forEach((x) => (x.onclick = () => dealForm(byId('deals', x.dataset.deal))));
     el.querySelectorAll('[data-doc]').forEach((x) => (x.onclick = () => {

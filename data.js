@@ -49,7 +49,7 @@
     const user = () => db.users.find((u) => u.id === me && u.status === 'active');
     const role = () => user()?.role;
     const manager = () => ['super_admin', 'admin'].includes(role());
-    const tcSees = (d) => !['closed_won', 'closed_lost'].includes(d.stage) || d.closed_at > ago(30);
+    const tcSees = (d) => !find('contacts', d.contact_id)?.private && (!['closed_won', 'closed_lost'].includes(d.stage) || d.closed_at > ago(30));
     const seesDeal = (d) => !!d && (manager() || (role() === 'agent' && d.assigned_agent_id === me) || (role() === 'tc' && tcSees(d)));
     const seesContact = (c) => !!c && (manager() || (role() === 'agent' && c.assigned_agent_id === me) || (role() === 'tc' && db.deals.some((d) => d.contact_id === c.id && tcSees(d))));
     const deny = (m) => { throw new Error(m || 'Not allowed'); };
@@ -109,10 +109,13 @@
       if (t === 'users' && old.id === me && (next.role !== old.role || next.status !== old.status)) deny('You cannot change your own role or status');
       if (['lead_sources', 'app_settings'].includes(t) && !manager()) deny();
       if (t === 'contacts') {
-        if (!old && !manager()) deny('Only admins can add leads');
+        if (!old && !manager()) {
+          if (role() !== 'agent') deny('Not allowed to add leads');
+          if (next.phone?.trim() && db.contacts.some((x) => x.phone?.trim() === next.phone.trim())) deny('A lead with this phone already exists. Ask an Admin.');
+        }
         if (old && (role() === 'tc' || !seesContact(old))) deny();
         if (old && !manager() && next.assigned_agent_id !== old.assigned_agent_id) deny('Only admins can assign leads');
-        if (old && role() === 'agent' && ['email', 'phone', 'contact_type', 'lead_source', 'tags', 'last_contacted_at'].some((k) => next[k] !== old[k])) deny('Agents can only edit the lead name');
+        if (old && role() === 'agent' && ['private', 'email', 'phone', 'contact_type', 'lead_source', 'tags', 'last_contacted_at'].some((k) => next[k] !== old[k])) deny('Agents can only edit the lead name');
       }
       if (t === 'deals') {
         if (old ? !seesDeal(old) : !(manager() || (role() === 'agent' && next.assigned_agent_id === me && seesContact(find('contacts', next.contact_id))))) deny();
@@ -160,6 +163,7 @@
       },
       async insert(t, o) {
         check(t, null, o);
+        if (t === 'contacts' && role() === 'agent') o = { ...o, assigned_agent_id: me, private: true, last_contacted_at: null };
         const r = t === 'contacts' ? addContact(o) : t === 'deals' ? addDeal(o) : t === 'activities' ? addActivity({ ...o, user_id: me }) : row(t, o);
         save(); return r;
       },

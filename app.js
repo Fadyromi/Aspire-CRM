@@ -51,7 +51,7 @@
 
   function loginScreen() {
     $('#drawer').hidden = true;
-    $('#app').innerHTML = `<div class="login"><div class="card"><h1>Borsa Be Basata</h1><p class="muted">Aspire Securities &amp; Bonds CRM</p>
+    $('#app').innerHTML = `<div class="login"><div class="card"><h1>Welcome to Borsa Be Basata CRM system</h1><p class="muted">Aspire Securities &amp; Bonds CRM</p>
       <form id="login"><label>Email<input name="email" type="email" required></label>
       ${S.demo ? '' : '<label>Password<input name="password" type="password" required></label>'}
       <button class="primary">Sign in</button></form></div>
@@ -130,7 +130,8 @@
   function contacts(el) {
     const statuses = Object.fromEntries(['', 'New', 'Contacted', 'In pipeline', 'Client', 'Lost'].map((s) => [s, s || 'All statuses']));
     el.innerHTML = `<div class="head"><h1>Leads &amp; Contacts</h1><div class="row">
-        ${isMgr() ? '<button class="primary" id="add">+ Quick add lead</button><button id="imp">Import CSV / TXT / Excel</button><input type="file" id="file" accept=".csv,.txt,.tsv,.xlsx,.xls" hidden>' : ''}
+        ${me.role !== 'tc' ? '<button class="primary" id="add">+ Quick add lead</button>' : ''}
+        ${isMgr() ? '<button id="imp">Import CSV / TXT / Excel</button><input type="file" id="file" accept=".csv,.txt,.tsv,.xlsx,.xls" hidden>' : ''}
         <button data-exp="xlsx">Export Excel</button><button data-exp="csv">CSV</button><button data-exp="txt">Notepad</button></div></div>
       <div class="card"><div class="row"><input id="q" placeholder="Search name, phone, email, tag" value="${esc(filters.q)}">
         <select id="source">${opts({ ...sources(), '': 'All sources' }, filters.source)}</select>
@@ -163,8 +164,8 @@
     };
     draw();
     ['q', 'source', 'agent', 'status'].forEach((k) => { const x = $('#' + k); if (x) x.oninput = () => { filters[k] = x.value; draw(); }; });
+    if ($('#add')) $('#add').onclick = () => contactForm();
     if (isMgr()) {
-      $('#add').onclick = () => contactForm();
       $('#imp').onclick = () => $('#file').click();
       $('#file').onchange = (e) => importFile(e.target.files[0]);
     }
@@ -175,7 +176,7 @@
     form(c.id ? 'Edit contact' : 'New lead', `
       <label>First name<input name="first_name" required value="${esc(c.first_name)}"></label>
       <label>Last name<input name="last_name" value="${esc(c.last_name)}"></label>
-      ${me.role === 'agent' ? '<p class="muted">Only an Admin can change the other details.</p>' : `
+      ${me.role === 'agent' && c.id ? '<p class="muted">Only an Admin can change the other details.</p>' : `
       <label>Phone<input name="phone" value="${esc(c.phone)}"></label>
       <label>Email<input name="email" type="email" value="${esc(c.email)}"></label>
       <label>Type<select name="contact_type">${opts(TYPES, c.contact_type || 'prospect')}</select></label>
@@ -249,10 +250,9 @@
       <div class="card"><h2>Tasks</h2>${tasks.map((t) => `<p><label style="display:inline;font-size:14px;color:inherit"><input type="checkbox" style="display:inline;width:auto" data-task="${esc(t.id)}" ${t.done ? 'checked' : ''}> ${esc(t.title)}</label> <span class="muted">${when(t.due_at)}</span> ${!t.done && new Date(t.due_at) < new Date() ? pill('overdue', 'bad') : ''}</p>`).join('') || '<p class="muted">No tasks.</p>'}</div>
       ${settings().assets_enabled ? `<div class="card"><h2>Properties / Policies / Portfolios</h2>${assets.map((a) => `<p>${pill(a.kind)} ${esc(a.name)} — ${money(a.value)} <span class="muted">${esc(a.status)}</span></p>`).join('') || '<p class="muted">None linked.</p>'}${canEdit ? '<button class="small" id="asset">+ Add</button>' : ''}</div>` : ''}
       <div class="card"><h2>Notes &amp; activity timeline</h2><form id="log" class="row"><select name="type">${opts({ call: 'Call', email: 'Email', sms: 'SMS / WhatsApp', meeting: 'Meeting', note: 'Note' })}</select>
-        <select name="deal_id">${opts({ '': 'General', ...Object.fromEntries(deals.map((d) => [d.id, d.title])) })}</select>
-        <input name="summary" required placeholder="What happened?" style="flex:1;min-width:200px"><button class="primary">Log</button></form><br>
+        <input name="summary" required placeholder="What happened?" style="flex:1;min-width:200px"><button class="primary">Add Comment</button></form><br>
         <div class="timeline">${acts.map((a) => `<div>${pill(a.type.replace('_', ' '))} ${esc(a.summary)}<div class="muted">${when(a.created_at)} · ${esc(byId('users', a.user_id)?.name || 'System')}</div></div>`).join('') || '<p class="muted">No activity yet.</p>'}</div></div>`;
-    $('#log').onsubmit = (e) => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target)); v.deal_id ||= null; act(() => S.insert('activities', { ...v, contact_id: id, user_id: me.id }), 'Logged'); };
+    $('#log').onsubmit = (e) => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target)); act(() => S.insert('activities', { ...v, contact_id: id, user_id: me.id }), 'Comment added'); };
     if (canEdit) { $('#edit').onclick = () => contactForm(c); $('#newdeal').onclick = () => dealForm({ contact_id: id }); }
     $('#task').onclick = () => form('New task', '<label>Task<input name="title" required></label><label>Due<input name="due_at" type="datetime-local" required></label>',
       (v) => S.insert('tasks', { title: v.title, due_at: new Date(v.due_at).toISOString(), contact_id: id, assigned_agent_id: c.assigned_agent_id, done: false }));

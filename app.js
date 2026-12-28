@@ -13,6 +13,7 @@
   const pill = (t, k = '') => `<span class="pill ${k}">${esc(t)}</span>`;
   const opts = (map, sel) => Object.entries(map).map(([v, l]) => `<option value="${esc(v)}" ${v === (sel ?? '') ? 'selected' : ''}>${esc(l)}</option>`).join('');
 
+  if (!document.querySelector('#remind')) document.body.insertAdjacentHTML('beforeend', '<aside id="remind" class="remind" hidden></aside>');
   let D, me, filters = { q: '', source: '', agent: '', status: '' }, listView = false, chart, lastDraw;
   const isMgr = () => ['super_admin', 'admin'].includes(me.role);
   const isSuper = () => me.role === 'super_admin';
@@ -57,6 +58,7 @@
   }
 
   function loginScreen() {
+    $('#remind').hidden = true; alerted = ''; announced.clear();
     $('#drawer').hidden = true;
     $('#app').innerHTML = `<div class="login"><div class="card"><h1>Welcome to Borsa Be Basata CRM system</h1><p class="muted">Aspire Securities &amp; Bonds CRM</p>
       <form id="login"><label>Email<input name="email" type="email" required></label>
@@ -70,18 +72,25 @@
   }
 
   function route() { const [page, id] = location.hash.slice(1).split('/'); return { page: page || 'dashboard', id }; }
+  const avatar = (name) => `<span class="avatar" aria-hidden="true">${esc(String(name || '?').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase())}</span>`;
+  const ICONS = { dashboard: 'M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z', contacts: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c0-4 3-7 7-7s7 3 7 7M17 4a4 4 0 0 1 0 7M18 14c3 1 4 4 4 7',
+    calendar: 'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4', pipeline: 'M3 4h5v16H3zM10 4h5v11h-5zM17 4h4v7h-4z', print: 'M4 20V10M10 20V4M16 20v-7M22 20H2', clients: 'M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6zM8 12l3 3 5-6',
+    inventory: 'M3 8h18v12H3zM8 8V5h8v3', admin: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4' };
+  const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[k]}"/></svg>`;
+
   function render() {
     const { page, id } = route();
     const section = page !== 'contact' ? page : byId('contacts', id)?.lead_status === 'signed' && me.role !== 'tc' ? 'clients' : 'contacts';
-    const links = [['dashboard', 'Dashboard'], ['contacts', 'Leads & Contacts'], ['pipeline', 'Deal Pipeline'], ...(me.role !== 'tc' ? [['print', 'Daily Print']] : []), ...(me.role !== 'tc' ? [['clients', 'Signed Clients']] : []),
+    const links = [['dashboard', 'Dashboard'], ['contacts', 'Leads & Contacts'], ['pipeline', 'Deal Pipeline'], ...(me.role !== 'tc' ? [['calendar', 'Calendar']] : []), ...(me.role !== 'tc' ? [['print', 'Daily Print']] : []), ...(me.role !== 'tc' ? [['clients', 'Signed Clients']] : []),
       ...(settings().assets_enabled ? [['inventory', 'Inventory / Assets']] : []), ...(isMgr() ? [['admin', 'Admin & Settings']] : [])];
     $('#app').innerHTML = `<div class="shell"><nav><div class="brand">Borsa Be Basata<small>Aspire CRM${S.demo ? ' · DEMO' : ''}</small></div>
-      ${links.map(([k, l]) => `<a href="#${k}" class="${section === k ? 'on' : ''}">${l}</a>`).join('')}
-      <div class="me">${esc(me.name)}<br><span style="opacity:.7">${ROLES[me.role]}</span><br><br><button class="small" id="pw" ${S.demo ? 'hidden' : ''}>Password</button> <button class="small" id="out">Sign out</button></div></nav><main></main></div>`;
+      ${links.map(([k, l]) => `<a href="#${k}" class="${section === k ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'calendar' && myDue().length ? `<em>${myDue().length}</em>` : ''}</a>`).join('')}
+      <div class="me"><div class="who">${avatar(me.name)}<div>${esc(me.name)}<small>${ROLES[me.role]}</small></div></div><button class="small" id="pw" ${S.demo ? 'hidden' : ''}>Password</button> <button class="small" id="out">Sign out</button></div></nav><main></main></div>`;
     $('#out').onclick = async () => { await S.logout(); $('#toast').hidden = true; loginScreen(); };
     $('#pw').onclick = () => form('Change my password', '<label>New password (8+ characters)<input name="p" type="password" minlength="8" required></label>', (v) => S.changePassword(v.p));
-    const views = { clients: signedClients, print: dailyPrint, dashboard, contacts, contact: profile, pipeline, inventory, admin };
+    const views = { calendar, clients: signedClients, print: dailyPrint, dashboard, contacts, contact: profile, pipeline, inventory, admin };
     (views[page] || dashboard)($('main'), id);
+    reminder();
   }
 
   // Side drawer form used by all add/edit actions.
@@ -97,35 +106,140 @@
     extra?.(d);
   }
 
+  // ---- follow-ups ----
+  const ymd = (v) => { const x = new Date(v); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+  const clock = (v) => new Date(v).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  // A first-outreach reminder is pointless once the lead has signed.
+  const openTasks = () => D.tasks.filter((t) => !t.done && !(t.title === 'Initial Outreach' && byId('contacts', t.contact_id)?.lead_status === 'signed'));
+  const isLate = (t) => !t.done && new Date(t.due_at) < new Date();
+  const byDue = (a, b) => a.due_at.localeCompare(b.due_at);
+  const myDue = () => openTasks().filter((t) => t.assigned_agent_id === me.id && ymd(t.due_at) <= ymd(Date.now())).sort(byDue);
+  const taskItem = (t, actions = true) => {
+    const c = byId('contacts', t.contact_id);
+    return `<div class="task ${t.done ? 'done' : isLate(t) ? 'late' : ''}"><div class="when">${clock(t.due_at)}<small>${day(t.due_at).slice(0, 6)}</small></div>
+      <div class="what"><a class="link" href="#contact/${esc(t.contact_id)}">${esc(fullName(c))}</a><div class="muted">${esc(t.title)}${c?.phone ? ' · ' + esc(c.phone) : ''}${isMgr() ? ' · ' + esc(userName(t.assigned_agent_id)) : ''}</div></div>
+      ${t.done ? pill('done', 'good') : isLate(t) ? pill('late', 'bad') : ''}
+      ${actions && !t.done ? `<button class="small" data-done="${esc(t.id)}">Done</button><button class="small" data-move-task="${esc(t.id)}">Reschedule</button>` : ''}</div>`;
+  };
+  const localInput = (v) => `${ymd(v)}T${clock(v)}`;
+  function bindTasks(el) {
+    el.querySelectorAll('[data-done]').forEach((x) => (x.onclick = () => act(() => S.update('tasks', x.dataset.done, { done: true }), 'Follow-up done')));
+    el.querySelectorAll('[data-move-task]').forEach((x) => (x.onclick = () => {
+      const t = byId('tasks', x.dataset.moveTask);
+      form('Reschedule follow-up', `<label>New date and time<input name="due_at" type="datetime-local" required value="${localInput(t.due_at)}"></label>`,
+        (v) => S.update('tasks', t.id, { due_at: new Date(v.due_at).toISOString() }));
+    }));
+  }
+  function scheduleForm(date) {
+    const people = D.contacts.slice().sort((a, b) => fullName(a).localeCompare(fullName(b)));
+    form('Schedule follow-up', `<label>Lead or client<select name="contact_id" required>${opts({ '': 'Choose…', ...Object.fromEntries(people.map((c) => [c.id, `${fullName(c)} ${c.phone || ''}`])) })}</select></label>
+      <label>Date and time<input name="due_at" type="datetime-local" required value="${date}T10:00"></label><label>What to do<input name="title" required value="Follow-up call"></label>`,
+      (v) => S.insert('tasks', { contact_id: v.contact_id, title: v.title, due_at: new Date(v.due_at).toISOString(), assigned_agent_id: byId('contacts', v.contact_id).assigned_agent_id, done: false }));
+  }
+
+  // Pop-up once a day per sign-in; then a note whenever a follow-up's time arrives.
+  let alerted = '';
+  const announced = new Set();
+  function reminder() {
+    if (me.role === 'tc') return;
+    const due = myDue(), key = me.id + ymd(Date.now());
+    if (!due.length || alerted === key) return;
+    alerted = key;
+    due.filter(isLate).forEach((t) => announced.add(t.id));
+    const box = $('#remind');
+    box.innerHTML = `<div class="head"><h2>Follow up today (${due.length})</h2><button class="small" data-x>Dismiss</button></div>
+      <div class="list">${due.slice(0, 6).map((t) => taskItem(t, false)).join('')}</div>${due.length > 6 ? `<p class="muted">and ${due.length - 6} more</p>` : ''}
+      <a class="btn primary" href="#calendar">Open calendar</a>`;
+    box.hidden = false;
+    box.querySelectorAll('[data-x], a').forEach((x) => x.addEventListener('click', () => (box.hidden = true)));
+  }
+  setInterval(() => {
+    if (!D || !me || me.role === 'tc' || !$('nav')) return;
+    const t = myDue().find((x) => isLate(x) && !announced.has(x.id));
+    if (!t) return;
+    announced.add(t.id);
+    toast(`⏰ Time to follow up with ${fullName(byId('contacts', t.contact_id))}`);
+  }, 30000);
+
+  let calMonth = '', calDay = '', calAgent = '';
+  function calendar(el) {
+    if (me.role === 'tc') return dashboard(el);
+    const today = ymd(Date.now());
+    calDay ||= today; calMonth ||= today.slice(0, 7);
+    const [y, m] = calMonth.split('-').map(Number);
+    const mine = (t) => !isMgr() || !calAgent || t.assigned_agent_id === calAgent;
+    const all = D.tasks.filter(mine).sort(byDue), pending = openTasks().filter(mine).sort(byDue);
+    const shown = all.filter((t) => t.done || pending.includes(t));
+    const start = new Date(y, m - 1, 1);
+    start.setDate(1 - start.getDay());
+    const cells = [...Array(42)].map((_, i) => { const x = new Date(start); x.setDate(start.getDate() + i); return x; });
+    const onDay = shown.filter((t) => ymd(t.due_at) === calDay);
+    const late = pending.filter((t) => ymd(t.due_at) < today);
+    el.innerHTML = `<div class="head"><h1>Follow-up Calendar</h1><div class="row">
+        ${isMgr() ? `<select id="cagent">${opts(agents('All agents'), calAgent)}</select>` : ''}<button class="primary" id="sched">+ Schedule follow-up</button></div></div>
+      <div class="split"><div class="card"><div class="head"><h2>${new Date(y, m - 1).toLocaleString('en-GB', { month: 'long', year: 'numeric' })}</h2><div class="row"><button class="small" data-m="-1" aria-label="Previous month">‹</button><button class="small" data-m="0">Today</button><button class="small" data-m="1" aria-label="Next month">›</button></div></div>
+        <div class="cal">${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="dow">${d}</div>`).join('')}
+        ${cells.map((x) => { const k = ymd(x), ts = shown.filter((t) => ymd(t.due_at) === k); return `<button class="cell ${x.getMonth() !== m - 1 ? 'out' : ''} ${k === today ? 'today' : ''} ${k === calDay ? 'sel' : ''}" data-day="${k}"><b>${x.getDate()}</b>
+          ${ts.slice(0, 3).map((t) => `<span class="chip ${t.done ? 'done' : isLate(t) ? 'late' : ''}">${clock(t.due_at)} ${esc(fullName(byId('contacts', t.contact_id)))}</span>`).join('')}${ts.length > 3 ? `<span class="muted">+${ts.length - 3} more</span>` : ''}</button>`; }).join('')}</div></div>
+      <div><div class="card"><h2>${calDay === today ? 'Today' : day(calDay + 'T12:00')} (${onDay.length})</h2><div class="list">${onDay.map((t) => taskItem(t)).join('') || '<p class="muted">No follow-ups on this day.</p>'}</div></div>
+        ${late.length ? `<div class="card"><h2>Late from earlier days (${late.length})</h2><div class="list">${late.map((t) => taskItem(t)).join('')}</div></div>` : ''}</div></div>`;
+    $('#sched').onclick = () => scheduleForm(calDay);
+    if ($('#cagent')) $('#cagent').onchange = (e) => { calAgent = e.target.value; render(); };
+    el.querySelectorAll('[data-day]').forEach((x) => (x.onclick = () => { calDay = x.dataset.day; calMonth = calDay.slice(0, 7); render(); }));
+    el.querySelectorAll('[data-m]').forEach((x) => (x.onclick = () => {
+      const n = +x.dataset.m;
+      if (!n) { calDay = today; calMonth = today.slice(0, 7); } else calMonth = ymd(new Date(y, m - 1 + n, 1)).slice(0, 7);
+      render();
+    }));
+    bindTasks(el);
+  }
+
   function dashboard(el) {
-    const active = D.deals.filter(open), m = new Date().toISOString().slice(0, 7);
+    const active = D.deals.filter(open), m = ymd(Date.now()).slice(0, 7), today = ymd(Date.now());
     const closing = active.filter((d) => d.expected_close_date?.slice(0, 7) === m);
+    const leads = D.contacts.filter((c) => c.lead_status !== 'signed'), signed = D.contacts.length - leads.length;
+    const pending = openTasks(), late = pending.filter(isLate).sort(byDue), todays = pending.filter((t) => ymd(t.due_at) === today).sort(byDue);
     const items = [
-      ...D.tasks.filter((t) => !t.done && new Date(t.due_at) < new Date()).map((t) => ['Overdue task', 'bad', `${t.title} · due ${when(t.due_at)}`, t.contact_id]),
       ...active.filter((d) => missingDocs(d).length && ['under_contract', 'compliance_review'].includes(d.stage)).map((d) => ['Missing docs', 'warn', `${d.title} · ${missingDocs(d).length} not approved`, d.contact_id]),
       ...active.filter(stale).map((d) => ['Stale deal', 'warn', `${d.title} · last activity ${day(d.last_activity_at)}`, d.contact_id]),
     ];
-    const upcoming = D.tasks.filter((t) => !t.done && new Date(t.due_at) >= new Date()).sort((a, b) => a.due_at.localeCompare(b.due_at)).slice(0, 8);
-    const taskRow = (t) => `<p>${esc(t.title)} — <a class="link" href="#contact/${esc(t.contact_id)}">${esc(fullName(byId('contacts', t.contact_id)))}</a> <span class="muted">${when(t.due_at)}</span></p>`;
-    el.innerHTML = `<div class="head"><h1>Executive Dashboard</h1></div>
-      <div class="grid" style="margin-bottom:14px">
-        <div class="card kpi">Total Active Deals<b>${active.length}</b></div>
-        <div class="card kpi">Pipeline Volume<b>${money(active.reduce((s, d) => s + +d.deal_value, 0))}</b></div>
-        <div class="card kpi">Closing This Month<b>${closing.length}</b><span class="muted">${money(closing.reduce((s, d) => s + +d.deal_value, 0))}</span></div>
+    const kpi = (label, value, note, tone, href) => `<a class="card kpi ${tone}" href="${href}"><span>${label}</span><b>${value}</b><small>${note}</small></a>`;
+    const team = D.users.filter((u) => u.role !== 'tc' && u.status === 'active').map((u) => {
+      const cs = D.contacts.filter((c) => c.assigned_agent_id === u.id), lt = late.filter((t) => t.assigned_agent_id === u.id);
+      return { u, leads: cs.filter((c) => c.lead_status !== 'signed').length, signed: cs.filter((c) => c.lead_status === 'signed').length, late: lt.length, oldest: lt[0]?.due_at };
+    }).sort((a, b) => b.late - a.late || b.leads - a.leads);
+    const unassignedLate = late.filter((t) => !t.assigned_agent_id).length;
+    el.innerHTML = `<div class="head"><div><h1>Dashboard</h1><span class="muted">Welcome, ${esc(me.name)} · ${new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</span></div></div>
+      <div class="grid">
+        ${kpi('Leads', leads.length, `${leads.filter((c) => c.lead_status === 'new').length} not contacted yet`, 'blue', '#contacts')}
+        ${kpi('Signed clients', signed, `${D.contacts.length ? Math.round((signed / D.contacts.length) * 100) : 0}% of all contacts`, 'green', me.role === 'tc' ? '#contacts' : '#clients')}
+        ${kpi('Follow-ups today', todays.length, `${todays.filter((t) => !isLate(t)).length} still ahead`, 'amber', me.role === 'tc' ? '#dashboard' : '#calendar')}
+        ${kpi('Late follow-ups', late.length, late.length ? `oldest ${day(late[0].due_at)}` : 'all on time', late.length ? 'red' : 'green', me.role === 'tc' ? '#dashboard' : '#calendar')}
       </div>
-      <div class="card"><h2>Monthly revenue (commission on Closed Won)</h2><div style="height:220px"><canvas id="rev"></canvas></div></div>
-      <div class="card"><h2>Action Required (${items.length})</h2>${items.map(([k, c, t, cid]) => `<p>${pill(k, c)} <a class="link" href="#contact/${esc(cid)}">${esc(t)} · ${esc(fullName(byId('contacts', cid)))}</a></p>`).join('') || '<p class="muted">Nothing pending.</p>'}</div>
-      <div class="card"><h2>Upcoming follow-ups</h2>${upcoming.map(taskRow).join('') || '<p class="muted">None.</p>'}</div>
-      ${isMgr() ? `<div class="card table"><h2>Agent follow-up progress</h2><table><tr><th>Agent</th><th>Leads</th><th>Not yet contacted</th><th>Open deals</th><th>Overdue tasks</th><th>Won</th></tr>
-        ${D.users.filter((u) => u.role !== 'tc').map((u) => { const cs = D.contacts.filter((c) => c.assigned_agent_id === u.id), ds = D.deals.filter((d) => d.assigned_agent_id === u.id);
-          return `<tr><td>${esc(u.name)}</td><td>${cs.length}</td><td>${cs.filter((c) => !c.last_contacted_at).length}</td><td>${ds.filter(open).length}</td><td>${D.tasks.filter((t) => t.assigned_agent_id === u.id && !t.done && new Date(t.due_at) < new Date()).length}</td><td>${ds.filter((d) => d.stage === 'closed_won').length}</td></tr>`; }).join('')}</table></div>` : ''}`;
+      ${isMgr() ? `<div class="card table"><h2>Who is late in follow-up</h2><table><tr><th>Agent</th><th>Leads</th><th>Signed</th><th>Late follow-ups</th><th>Oldest</th><th>State</th></tr>
+        ${team.map((x) => `<tr><td>${avatar(x.u.name)} ${esc(x.u.name)}</td><td>${x.leads}</td><td>${x.signed}</td><td><b>${x.late}</b></td><td>${x.oldest ? day(x.oldest) : '—'}</td><td>${x.late ? pill('Late', 'bad') : pill('On time', 'good')}</td></tr>`).join('')}</table>
+        ${unassignedLate ? `<p class="muted">${unassignedLate} late follow-up(s) belong to unassigned leads.</p>` : ''}</div>` : ''}
+      <div class="two">
+        <div class="card"><h2>Late follow-ups</h2><div class="list">${late.slice(0, 6).map((t) => taskItem(t)).join('') || '<p class="muted">Nothing is late.</p>'}</div></div>
+        <div class="card"><h2>Today</h2><div class="list">${todays.filter((t) => !isLate(t)).slice(0, 6).map((t) => taskItem(t)).join('') || '<p class="muted">Nothing else scheduled today.</p>'}</div></div>
+      </div>
+      <div class="grid">
+        ${kpi('Total active deals', active.length, 'open in the pipeline', 'blue', '#pipeline')}
+        ${kpi('Pipeline volume', money(active.reduce((s, d) => s + +d.deal_value, 0)), 'value of open deals', 'blue', '#pipeline')}
+        ${kpi('Closing this month', closing.length, money(closing.reduce((s, d) => s + +d.deal_value, 0)), 'amber', '#pipeline')}
+      </div>
+      <div class="two">
+        <div class="card"><h2>Monthly revenue</h2><div style="height:220px"><canvas id="rev"></canvas></div></div>
+        <div class="card"><h2>Action required (${items.length})</h2>${items.map(([k, c, t, cid]) => `<p>${pill(k, c)} <a class="link" href="#contact/${esc(cid)}">${esc(t)}</a></p>`).join('') || '<p class="muted">Nothing pending.</p>'}</div>
+      </div>`;
+    bindTasks(el);
     if (window.Chart) {
       const months = [...Array(6)].map((_, i) => { const x = new Date(); x.setDate(1); x.setMonth(x.getMonth() - 5 + i); return x; });
       const key = (x) => x.getFullYear() * 12 + x.getMonth();
       chart?.destroy();
       chart = new Chart($('#rev'), { type: 'bar', data: { labels: months.map((x) => x.toLocaleString('en-GB', { month: 'short', year: '2-digit' })),
-        datasets: [{ label: 'EGP', backgroundColor: '#1d4ed8', data: months.map((x) => D.deals.filter((d) => d.stage === 'closed_won' && key(new Date(d.closed_at)) === key(x)).reduce((s, d) => s + +d.estimated_gci, 0)) }] },
-        options: { maintainAspectRatio: false, animation: false, plugins: { legend: { display: false } } } });
+        datasets: [{ label: 'EGP', backgroundColor: '#2563eb', borderRadius: 6, data: months.map((x) => D.deals.filter((d) => d.stage === 'closed_won' && key(new Date(d.closed_at)) === key(x)).reduce((s, d) => s + +d.estimated_gci, 0)) }] },
+        options: { maintainAspectRatio: false, animation: false, plugins: { legend: { display: false } }, scales: { x: { grid: { display: false } }, y: { border: { display: false } } } } });
     }
   }
 
@@ -250,7 +364,7 @@
     const assets = D.assets.filter((a) => a.contact_id === id);
     const canEdit = me.role !== 'tc';
     el.innerHTML = `<div class="head"><div><h1>${esc(fullName(c))}</h1><span class="muted">${esc(TYPES[c.contact_type])} · Assigned to ${esc(userName(c.assigned_agent_id))}</span></div>
-      <div class="row">${canEdit ? `<button id="edit">${me.role !== 'agent' ? 'Edit' : c.created_by === me.id ? 'Edit name / type' : 'Edit name'}</button><button id="newdeal">+ Deal</button>` : ''}<button id="task">+ Task</button>${isMgr() ? '<button class="danger" id="del">Delete</button>' : ''}</div></div>
+      <div class="row">${canEdit ? `<button id="edit">${me.role !== 'agent' ? 'Edit' : c.created_by === me.id ? 'Edit name / type' : 'Edit name'}</button><button id="newdeal">+ Deal</button>` : ''}<button id="task">+ Follow-up</button>${isMgr() ? '<button class="danger" id="del">Delete</button>' : ''}</div></div>
       <div class="card"><span class="muted">Status</span> ${statusSelect(c)} ${c.lead_source ? pill(c.lead_source) : ''} ${(c.tags || '').split(',').filter((t) => t.trim()).map((t) => pill(t.trim(), 'info')).join(' ')}
         <p>Phone: ${esc(c.phone) || '—'} &nbsp; Email: ${esc(c.email) || '—'} &nbsp; Last contact: ${when(c.last_contacted_at)}</p></div>
       <div class="card"><h2>Deals</h2>${deals.map((d) => `<p><a class="link" data-deal="${esc(d.id)}">${esc(d.title)}</a> ${pill(STAGES[d.stage])} ${money(d.deal_value)}</p>`).join('') || '<p class="muted">No deals yet.</p>'}</div>
@@ -258,7 +372,7 @@
         <td>${pill(x.status.replace('_', ' '), { approved: 'good', rejected: 'bad', missing: 'warn', pending_review: 'info' }[x.status])}</td>
         <td>${/^https?:\/\//i.test(x.file_url || '') ? `<a class="link" target="_blank" rel="noopener" href="${esc(x.file_url)}">Open file</a>` : ''}</td>
         <td><button class="small" data-doc="${esc(x.id)}">Update</button></td></tr>`).join('')}</table></div>
-      <div class="card"><h2>Tasks</h2>${tasks.map((t) => `<p><label style="display:inline;font-size:14px;color:inherit"><input type="checkbox" style="display:inline;width:auto" data-task="${esc(t.id)}" ${t.done ? 'checked' : ''}> ${esc(t.title)}</label> <span class="muted">${when(t.due_at)}</span> ${!t.done && new Date(t.due_at) < new Date() ? pill('overdue', 'bad') : ''}</p>`).join('') || '<p class="muted">No tasks.</p>'}</div>
+      <div class="card"><h2>Follow-ups</h2>${tasks.map((t) => `<p><label style="display:inline;font-size:14px;color:inherit"><input type="checkbox" style="display:inline;width:auto" data-task="${esc(t.id)}" ${t.done ? 'checked' : ''}> ${esc(t.title)}</label> <span class="muted">${when(t.due_at)}</span> ${!t.done && new Date(t.due_at) < new Date() ? pill('overdue', 'bad') : ''}</p>`).join('') || '<p class="muted">No follow-ups.</p>'}</div>
       ${settings().assets_enabled ? `<div class="card"><h2>Properties / Policies / Portfolios</h2>${assets.map((a) => `<p>${pill(a.kind)} ${esc(a.name)} — ${money(a.value)} <span class="muted">${esc(a.status)}</span></p>`).join('') || '<p class="muted">None linked.</p>'}${canEdit ? '<button class="small" id="asset">+ Add</button>' : ''}</div>` : ''}
       <div class="card"><h2>Notes &amp; activity timeline</h2><form id="log" class="row"><select name="type">${opts({ call: 'Call', email: 'Email', sms: 'SMS / WhatsApp', meeting: 'Meeting', note: 'Note' })}</select>
         <input name="summary" required placeholder="What happened?" style="flex:1;min-width:200px"><button class="primary">Add Comment</button></form><br>
@@ -266,7 +380,7 @@
     bindStatus(el);
     $('#log').onsubmit = (e) => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target)); act(() => S.insert('activities', { ...v, contact_id: id, user_id: me.id }), 'Comment added'); };
     if (canEdit) { $('#edit').onclick = () => contactForm(c); $('#newdeal').onclick = () => dealForm({ contact_id: id }); }
-    $('#task').onclick = () => form('New task', '<label>Task<input name="title" required></label><label>Due<input name="due_at" type="datetime-local" required></label>',
+    $('#task').onclick = () => form('New follow-up', '<label>What to do<input name="title" required value="Follow-up call"></label><label>Due<input name="due_at" type="datetime-local" required></label>',
       (v) => S.insert('tasks', { title: v.title, due_at: new Date(v.due_at).toISOString(), contact_id: id, assigned_agent_id: c.assigned_agent_id, done: false }));
     if (isMgr()) $('#del').onclick = async () => { if (confirm('Delete this contact with all deals and history?') && (await act(() => S.remove('contacts', id), 'Deleted'))) location.hash = '#contacts'; };
     el.querySelectorAll('[data-task]').forEach((x) => (x.onchange = () => act(() => S.update('tasks', x.dataset.task, { done: x.checked }))));
@@ -446,6 +560,6 @@
     el.querySelectorAll('[data-rm]').forEach((x) => (x.onclick = () => confirm('Delete this account? Their leads become Unassigned.') && act(() => S.manageUser({ action: 'delete', id: x.dataset.rm }), 'Deleted')));
   }
 
-  window.addEventListener('hashchange', () => { $('#drawer').hidden = true; if (D && me) refresh(); });
+  window.addEventListener('hashchange', () => { $('#drawer').hidden = true; if (route().page !== 'dashboard') $('#remind').hidden = true; if (D && me) refresh(); });
   refresh().catch((e) => { loginScreen(); toast(e.message, true); });
 })();

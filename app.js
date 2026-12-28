@@ -3,6 +3,7 @@
   const STAGES = { new_lead: 'New Lead', contacted: 'Contacted', qualified: 'Qualified', proposal: 'Proposal / Offer Submitted', under_contract: 'Under Contract / Pending', compliance_review: 'Compliance Review', closed_won: 'Closed Won', closed_lost: 'Closed Lost' };
   const ROLES = { super_admin: 'Super Admin', admin: 'Admin', agent: 'Agent', tc: 'Transaction Coordinator' };
   const TYPES = { client: 'Client', marketer: 'Marketer', survey: 'Survey' };
+  const LSTAT = { new: 'New', contacted: 'Contacted', interested: 'Interested', not_interested: 'Not Interested', negotiating: 'Negotiating', signed: 'Signed' };
   const CSTAT = { active: 'Active', not_active: 'Not Active', out: 'Out' };
   const $ = (s, el = document) => el.querySelector(s);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -24,13 +25,18 @@
   const open = (d) => !d.stage.startsWith('closed');
   const stale = (d) => open(d) && Date.now() - new Date(d.last_activity_at) > settings().stale_days * 864e5;
   const missingDocs = (d) => D.compliance_docs.filter((x) => x.deal_id === d.id && x.required && x.status !== 'approved');
-  const contactStatus = (c) => {
-    const ds = D.deals.filter((d) => d.contact_id === c.id);
-    if (ds.some((d) => d.stage === 'closed_won')) return ['Client', 'good'];
-    if (ds.some(open)) return ['In pipeline', 'info'];
-    if (ds.length) return ['Lost', 'bad'];
-    return c.last_contacted_at ? ['Contacted', 'info'] : ['New', 'warn'];
-  };
+  const LCOLOR = { new: 'warn', contacted: 'info', interested: 'info', not_interested: 'bad', negotiating: 'info', signed: 'good' };
+  const contactStatus = (c) => [LSTAT[c.lead_status] || 'New', LCOLOR[c.lead_status] || 'warn'];
+  // Coordinators cannot change status; agents cannot move a signed client back.
+  const canStatus = (c) => me.role !== 'tc' && (isMgr() || c.lead_status !== 'signed');
+  const statusSelect = (c) => (canStatus(c) ? `<select data-ls="${esc(c.id)}" aria-label="Lead status">${opts(LSTAT, c.lead_status)}</select>` : pill(...contactStatus(c)));
+  function bindStatus(el) {
+    el.querySelectorAll('[data-ls]').forEach((x) => (x.onchange = () => {
+      const c = byId('contacts', x.dataset.ls), v = x.value;
+      if (v === 'signed' && !confirm(`Mark ${fullName(c)} as Signed? They move to Signed Clients${isMgr() ? '.' : ' and only an Admin can move them back.'}`)) return render();
+      act(() => S.update('contacts', c.id, { lead_status: v }), v === 'signed' ? 'Moved to Signed Clients' : 'Status updated');
+    }));
+  }
 
   function toast(msg, bad) {
     const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (bad ? ' err' : ''); t.hidden = false;
@@ -66,10 +72,11 @@
   function route() { const [page, id] = location.hash.slice(1).split('/'); return { page: page || 'dashboard', id }; }
   function render() {
     const { page, id } = route();
-    const links = [['dashboard', 'Dashboard'], ['contacts', 'Leads & Contacts'], ['pipeline', 'Deal Pipeline'], ...(me.role !== 'tc' ? [['print', 'Daily Print']] : []), ...(isMgr() ? [['clients', 'Signed Clients']] : []),
+    const section = page !== 'contact' ? page : byId('contacts', id)?.lead_status === 'signed' && me.role !== 'tc' ? 'clients' : 'contacts';
+    const links = [['dashboard', 'Dashboard'], ['contacts', 'Leads & Contacts'], ['pipeline', 'Deal Pipeline'], ...(me.role !== 'tc' ? [['print', 'Daily Print']] : []), ...(me.role !== 'tc' ? [['clients', 'Signed Clients']] : []),
       ...(settings().assets_enabled ? [['inventory', 'Inventory / Assets']] : []), ...(isMgr() ? [['admin', 'Admin & Settings']] : [])];
     $('#app').innerHTML = `<div class="shell"><nav><div class="brand">Borsa Be Basata<small>Aspire CRM${S.demo ? ' · DEMO' : ''}</small></div>
-      ${links.map(([k, l]) => `<a href="#${k}" class="${page === k || (page === 'contact' && k === 'contacts') ? 'on' : ''}">${l}</a>`).join('')}
+      ${links.map(([k, l]) => `<a href="#${k}" class="${section === k ? 'on' : ''}">${l}</a>`).join('')}
       <div class="me">${esc(me.name)}<br><span style="opacity:.7">${ROLES[me.role]}</span><br><br><button class="small" id="pw" ${S.demo ? 'hidden' : ''}>Password</button> <button class="small" id="out">Sign out</button></div></nav><main></main></div>`;
     $('#out').onclick = async () => { await S.logout(); $('#toast').hidden = true; loginScreen(); };
     $('#pw').onclick = () => form('Change my password', '<label>New password (8+ characters)<input name="p" type="password" minlength="8" required></label>', (v) => S.changePassword(v.p));
@@ -123,13 +130,14 @@
   }
 
   const filtered = () => D.contacts.filter((c) => {
+    if (c.lead_status === 'signed' && me.role !== 'tc') return false;
     const text = `${fullName(c)} ${c.phone || ''} ${c.email || ''} ${c.tags || ''}`.toLowerCase();
     return text.includes(filters.q.toLowerCase()) && (!filters.source || c.lead_source === filters.source) &&
-      (!filters.agent || (c.assigned_agent_id || 'none') === filters.agent) && (!filters.status || contactStatus(c)[0] === filters.status);
+      (!filters.agent || (c.assigned_agent_id || 'none') === filters.agent) && (!filters.status || c.lead_status === filters.status);
   }).sort((a, b) => b.created_at.localeCompare(a.created_at));
 
   function contacts(el) {
-    const statuses = Object.fromEntries(['', 'New', 'Contacted', 'In pipeline', 'Client', 'Lost'].map((s) => [s, s || 'All statuses']));
+    const statuses = { '': 'All statuses', ...Object.fromEntries(Object.entries(LSTAT).filter(([k]) => k !== 'signed' || me.role === 'tc')) };
     el.innerHTML = `<div class="head"><h1>Leads &amp; Contacts</h1><div class="row">
         ${me.role !== 'tc' ? '<button class="primary" id="add">+ Quick add lead</button>' : ''}
         ${isMgr() ? '<button id="imp">Import CSV / TXT / Excel</button><input type="file" id="file" accept=".csv,.txt,.tsv,.xlsx,.xls" hidden>' : ''}
@@ -144,7 +152,8 @@
         ${isMgr() ? `<div class="row"><select id="bulk">${opts(agents('Assign selected to…'))}</select><button class="danger" id="delsel" disabled>Delete selected</button></div>` : ''}
         <div class="table"><table><tr>${isMgr() ? '<th><input type="checkbox" id="all"></th>' : ''}<th>Name</th><th>Phone</th><th>Source</th><th>Status</th><th>Assigned to</th><th>Last contact</th></tr>
         ${shown.map((c) => `<tr>${isMgr() ? `<td><input type="checkbox" class="pick" value="${esc(c.id)}"></td>` : ''}<td><a class="link" href="#contact/${esc(c.id)}">${esc(fullName(c))}</a></td><td>${esc(c.phone)}</td>
-          <td>${c.lead_source ? pill(c.lead_source) : ''}</td><td>${pill(...contactStatus(c))}</td><td>${esc(userName(c.assigned_agent_id))}</td><td>${when(c.last_contacted_at)}</td></tr>`).join('')}</table></div>`;
+          <td>${c.lead_source ? pill(c.lead_source) : ''}</td><td>${statusSelect(c)}</td><td>${esc(userName(c.assigned_agent_id))}</td><td>${when(c.last_contacted_at)}</td></tr>`).join('')}</table></div>`;
+      bindStatus($('#list'));
       if (!isMgr()) return;
       const picked = () => [...document.querySelectorAll('.pick:checked')].map((x) => x.value);
       const count = () => { const n = picked().length; $('#delsel').disabled = !n; $('#delsel').textContent = n ? `Delete selected (${n})` : 'Delete selected'; };
@@ -242,7 +251,7 @@
     const canEdit = me.role !== 'tc';
     el.innerHTML = `<div class="head"><div><h1>${esc(fullName(c))}</h1><span class="muted">${esc(TYPES[c.contact_type])} · Assigned to ${esc(userName(c.assigned_agent_id))}</span></div>
       <div class="row">${canEdit ? `<button id="edit">${me.role !== 'agent' ? 'Edit' : c.created_by === me.id ? 'Edit name / type' : 'Edit name'}</button><button id="newdeal">+ Deal</button>` : ''}<button id="task">+ Task</button>${isMgr() ? '<button class="danger" id="del">Delete</button>' : ''}</div></div>
-      <div class="card">${pill(...contactStatus(c))} ${c.lead_source ? pill(c.lead_source) : ''} ${(c.tags || '').split(',').filter((t) => t.trim()).map((t) => pill(t.trim(), 'info')).join(' ')}
+      <div class="card"><span class="muted">Status</span> ${statusSelect(c)} ${c.lead_source ? pill(c.lead_source) : ''} ${(c.tags || '').split(',').filter((t) => t.trim()).map((t) => pill(t.trim(), 'info')).join(' ')}
         <p>Phone: ${esc(c.phone) || '—'} &nbsp; Email: ${esc(c.email) || '—'} &nbsp; Last contact: ${when(c.last_contacted_at)}</p></div>
       <div class="card"><h2>Deals</h2>${deals.map((d) => `<p><a class="link" data-deal="${esc(d.id)}">${esc(d.title)}</a> ${pill(STAGES[d.stage])} ${money(d.deal_value)}</p>`).join('') || '<p class="muted">No deals yet.</p>'}</div>
       <div class="card table"><h2>Compliance documents</h2><table>${docs.map((x) => `<tr><td>${esc(x.doc_name)}<div class="muted">${esc(byId('deals', x.deal_id).title)}</div></td>
@@ -254,6 +263,7 @@
       <div class="card"><h2>Notes &amp; activity timeline</h2><form id="log" class="row"><select name="type">${opts({ call: 'Call', email: 'Email', sms: 'SMS / WhatsApp', meeting: 'Meeting', note: 'Note' })}</select>
         <input name="summary" required placeholder="What happened?" style="flex:1;min-width:200px"><button class="primary">Add Comment</button></form><br>
         <div class="timeline">${acts.map((a) => `<div>${pill(a.type.replace('_', ' '))} ${esc(a.summary)}<div class="muted">${when(a.created_at)} · ${esc(byId('users', a.user_id)?.name || 'System')}</div></div>`).join('') || '<p class="muted">No activity yet.</p>'}</div></div>`;
+    bindStatus(el);
     $('#log').onsubmit = (e) => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target)); act(() => S.insert('activities', { ...v, contact_id: id, user_id: me.id }), 'Comment added'); };
     if (canEdit) { $('#edit').onclick = () => contactForm(c); $('#newdeal').onclick = () => dealForm({ contact_id: id }); }
     $('#task').onclick = () => form('New task', '<label>Task<input name="title" required></label><label>Due<input name="due_at" type="datetime-local" required></label>',
@@ -380,20 +390,24 @@
   }
 
   let clientFilter = '';
+  // Admins see every signed client; an agent sees only those assigned to them.
   function signedClients(el) {
-    if (!isMgr()) return dashboard(el);
-    // Signed = has at least one Closed Won deal.
-    const all = D.contacts.map((c) => {
+    if (me.role === 'tc') return dashboard(el);
+    const all = D.contacts.filter((c) => c.lead_status === 'signed').map((c) => {
       const won = D.deals.filter((d) => d.contact_id === c.id && d.stage === 'closed_won');
-      const rec = D.client_statuses.find((r) => r.contact_id === c.id);
-      return won.length && { c, rec, status: rec?.status || 'active', signed: won.map((d) => d.closed_at).sort()[0], value: won.reduce((s, d) => s + +d.deal_value, 0) };
-    }).filter(Boolean).sort((a, b) => String(b.signed).localeCompare(String(a.signed)));
-    const rows = all.filter((x) => !clientFilter || x.status === clientFilter);
-    el.innerHTML = `<div class="head"><h1>Signed Clients</h1><select id="cf">${opts({ '': `All (${all.length})`, ...Object.fromEntries(Object.entries(CSTAT).map(([k, l]) => [k, `${l} (${all.filter((x) => x.status === k).length})`])) }, clientFilter)}</select></div>
-      <div class="card table"><table><tr><th>Client</th><th>Phone</th><th>Agent</th><th>Signed</th><th>Value</th><th>Status</th></tr>
-      ${rows.map((x) => `<tr><td><a class="link" href="#contact/${esc(x.c.id)}">${esc(fullName(x.c))}</a></td><td>${esc(x.c.phone)}</td><td>${esc(userName(x.c.assigned_agent_id))}</td><td>${day(x.signed)}</td><td>${money(x.value)}</td>
-        <td><select class="cstat ${x.status}" data-cs="${esc(x.c.id)}" aria-label="Status">${opts(CSTAT, x.status)}</select></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No signed clients here. A client appears after a deal is Closed Won.</td></tr>'}</table></div>`;
+      const note = D.activities.filter((a) => a.contact_id === c.id && a.type !== 'status_change').sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+      return { c, note, status: D.client_statuses.find((r) => r.contact_id === c.id)?.status || 'active', value: won.reduce((s, d) => s + +d.deal_value, 0) };
+    }).sort((a, b) => String(b.c.signed_at).localeCompare(String(a.c.signed_at)));
+    const rows = all.filter((x) => !isMgr() || !clientFilter || x.status === clientFilter);
+    el.innerHTML = `<div class="head"><h1>Signed Clients</h1>${isMgr() ? `<select id="cf">${opts({ '': `All (${all.length})`, ...Object.fromEntries(Object.entries(CSTAT).map(([k, l]) => [k, `${l} (${all.filter((x) => x.status === k).length})`])) }, clientFilter)}</select>` : ''}</div>
+      <div class="card table"><table><tr><th>Client</th><th>Phone</th><th>Signed</th><th>Value</th><th>Last comment</th>${isMgr() ? '<th>Follow-up agent</th><th>Status</th>' : ''}</tr>
+      ${rows.map((x) => `<tr><td><a class="link" href="#contact/${esc(x.c.id)}">${esc(fullName(x.c))}</a></td><td>${esc(x.c.phone)}</td><td>${day(x.c.signed_at)}</td><td>${money(x.value)}</td>
+        <td>${x.note ? `${esc(x.note.summary)}<div class="muted">${when(x.note.created_at)}</div>` : ''}<a class="link" href="#contact/${esc(x.c.id)}">Add comment</a></td>
+        ${isMgr() ? `<td><select data-assign="${esc(x.c.id)}" aria-label="Follow-up agent">${opts(agents(), x.c.assigned_agent_id)}</select></td>
+        <td><select class="cstat ${x.status}" data-cs="${esc(x.c.id)}" aria-label="Status">${opts(CSTAT, x.status)}</select></td>` : ''}</tr>`).join('') || `<tr><td colspan="7" class="muted">${isMgr() ? 'No signed clients here yet.' : 'No signed clients are assigned to you.'}</td></tr>`}</table></div>`;
+    if (!isMgr()) return;
     $('#cf').onchange = (e) => { clientFilter = e.target.value; render(); };
+    el.querySelectorAll('[data-assign]').forEach((x) => (x.onchange = () => act(() => S.update('contacts', x.dataset.assign, { assigned_agent_id: x.value || null }), 'Follow-up agent saved')));
     el.querySelectorAll('[data-cs]').forEach((x) => (x.onchange = () => {
       const rec = D.client_statuses.find((r) => r.contact_id === x.dataset.cs);
       act(() => (rec ? S.update('client_statuses', rec.id, { status: x.value }) : S.insert('client_statuses', { contact_id: x.dataset.cs, status: x.value })), 'Status updated');

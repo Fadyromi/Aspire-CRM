@@ -62,13 +62,17 @@
       return d;
     }
     function addContact(o) {
-      const c = row('contacts', { contact_type: 'survey', ...o });
+      const c = row('contacts', { contact_type: 'survey', lead_status: 'new', ...o });
       row('tasks', { contact_id: c.id, assigned_agent_id: c.assigned_agent_id, title: 'Initial Outreach', done: false, due_at: new Date(Date.now() + db.app_settings[0].followup_hours * 36e5).toISOString() });
       return c;
     }
     function addActivity(a) {
       const r = row('activities', a);
-      if (['call', 'email', 'sms', 'meeting'].includes(r.type)) find('contacts', r.contact_id).last_contacted_at = r.created_at;
+      if (['call', 'email', 'sms', 'meeting'].includes(r.type)) {
+        const c = find('contacts', r.contact_id);
+        c.last_contacted_at = r.created_at;
+        if (c.lead_status === 'new') c.lead_status = 'contacted';
+      }
       db.deals.filter((d) => (r.deal_id ? d.id === r.deal_id : d.contact_id === r.contact_id)).forEach((d) => (d.last_activity_at = r.created_at));
       return r;
     }
@@ -91,6 +95,7 @@
         if (i >= 10) return;
         const d = addDeal({ title: first_name + ' - investment account', contact_id: c.id, assigned_agent_id: 'u2', stage: stages[i], deal_value: 50000 * (i + 1), commission_rate_pct: 0.5, priority: ['low', 'medium', 'high'][i % 3], expected_close_date: new Date(Date.now() + i * 3 * 864e5).toISOString().slice(0, 10), lost_reason: stages[i] === 'closed_lost' ? 'Kept savings in bank certificates' : null, closed_at: i === 8 ? ago(40) : null });
         const docs = db.compliance_docs.filter((x) => x.deal_id === d.id);
+        if (d.stage === 'closed_won') Object.assign(c, { lead_status: 'signed', signed_at: d.closed_at });
         if (d.stage === 'closed_won') docs.forEach((x) => (x.status = 'approved'));
         if (d.stage === 'compliance_review') docs[0].status = 'pending_review';
         if (i === 1 || i === 4) d.last_activity_at = ago(10);
@@ -102,6 +107,17 @@
     if (!db) seed();
     db.daily_prints ||= [];
     db.client_statuses ||= [];
+    const setStatus = (c, v) => {
+      const from = c.lead_status;
+      Object.assign(c, { lead_status: v, signed_at: v === 'signed' ? c.signed_at || now() : null, signed_by: v === 'signed' ? me : null });
+      if (from !== v) row('activities', { contact_id: c.id, user_id: me, type: 'status_change', summary: `Status: ${from} → ${v}`.replace(/_/g, ' ') });
+    };
+    const backfill = () => db.contacts.forEach((c) => {
+      if (c.lead_status) return;
+      const won = db.deals.find((d) => d.contact_id === c.id && d.stage === 'closed_won');
+      Object.assign(c, { lead_status: won ? 'signed' : c.last_contacted_at ? 'contacted' : 'new', signed_at: won?.closed_at || null });
+    });
+    backfill(); save();
     db.contacts.forEach((c) => { if (!['client', 'marketer', 'survey'].includes(c.contact_type)) c.contact_type = 'survey'; });
     const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date());
 
@@ -118,7 +134,8 @@
         if (old && (role() === 'tc' || !seesContact(old))) deny();
         if (old && !manager() && next.assigned_agent_id !== old.assigned_agent_id) deny('Only admins can assign leads');
         if (old && role() === 'agent' && next.contact_type !== old.contact_type && old.created_by !== me) deny('You can change the type only on leads you added');
-        if (old && role() === 'agent' && ['created_by', 'private', 'email', 'phone', 'lead_source', 'tags', 'last_contacted_at'].some((k) => next[k] !== old[k])) deny('Agents can only edit the lead name');
+        if (old && role() === 'agent' && ['signed_at', 'signed_by', 'created_by', 'private', 'email', 'phone', 'lead_source', 'tags', 'last_contacted_at'].some((k) => next[k] !== old[k])) deny('Agents can only edit the lead name');
+        if (old && role() === 'agent' && old.lead_status === 'signed' && next.lead_status !== 'signed') deny('Only admins can move a signed client back to leads');
       }
       if (t === 'deals') {
         if (old ? !seesDeal(old) : !(manager() || (role() === 'agent' && next.assigned_agent_id === me && seesContact(find('contacts', next.contact_id))))) deny();
@@ -168,8 +185,9 @@
       async insert(t, o) {
         check(t, null, o);
         if (t === 'contacts') o = { ...o, created_by: me };
-        if (t === 'contacts' && role() === 'agent') o = { ...o, assigned_agent_id: me, private: true, last_contacted_at: null };
+        if (t === 'contacts' && role() === 'agent') o = { ...o, assigned_agent_id: me, private: true, last_contacted_at: null, lead_status: 'new' };
         const r = t === 'contacts' ? addContact(o) : t === 'deals' ? addDeal(o) : t === 'activities' ? addActivity({ ...o, user_id: me }) : row(t, o);
+        if (t === 'deals' && r.stage === 'closed_won') setStatus(find('contacts', r.contact_id), 'signed');
         save(); return r;
       },
       async update(t, id, patch) {
@@ -188,7 +206,12 @@
           db.deals.filter((d) => d.contact_id === id && !d.stage.startsWith('closed')).forEach((d) => (d.assigned_agent_id = next.assigned_agent_id));
           db.tasks.filter((k) => k.contact_id === id && !k.done).forEach((k) => (k.assigned_agent_id = next.assigned_agent_id));
         }
-        Object.assign(old, next, { updated_at: now() }); save(); return old;
+        const status = t === 'contacts' && next.lead_status !== old.lead_status ? next.lead_status : null;
+        if (status) next.lead_status = old.lead_status;
+        Object.assign(old, next, { updated_at: now() });
+        if (status) setStatus(old, status);
+        if (t === 'deals' && old.stage === 'closed_won' && find('contacts', old.contact_id).lead_status !== 'signed') setStatus(find('contacts', old.contact_id), 'signed');
+        save(); return old;
       },
       async remove(t, id) {
         if (role() !== 'super_admin' && !(['lead_sources', 'contacts'].includes(t) && manager())) deny();
@@ -219,7 +242,7 @@
         }
         save();
       },
-      reset() { seed(); },
+      reset() { seed(); backfill(); save(); },
     };
   }
 

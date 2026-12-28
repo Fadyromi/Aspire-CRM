@@ -111,3 +111,56 @@ nav .brand img{width:44px;height:44px;border-radius:12px;background:#fff;flex:no
 .task[data-open-lead]{cursor:pointer;border-radius:8px}.task[data-open-lead]:hover{background:#f3f7ff}
 tr.total td{font-weight:700;background:#f1f5fb;border-top:2px solid var(--line)}
 @media(prefers-reduced-motion:no-preference){@keyframes across{from{opacity:0;transform:translateX(30px)}}.table.slide{animation:across .3s ease}}
+
+/* Language and theme buttons */
+.prefs{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+div.login>.prefs,main.login>.prefs{justify-content:center;margin:0 0 20px}
+div.login>.prefs button{box-shadow:0 4px 14px #0004}
+
+/* Arabic: right to left */
+[dir=rtl] body{font-family:"Segoe UI",Tahoma,"Noto Sans Arabic",system-ui,sans-serif}
+[dir=rtl] th,[dir=rtl] td{text-align:right}[dir=rtl] td{unicode-bidi:plaintext}
+[dir=rtl] th{letter-spacing:0;font-size:12px}[dir=rtl] h1{letter-spacing:0}
+[dir=rtl] nav em{margin-left:0;margin-right:auto}
+[dir=rtl] input[type=email],[dir=rtl] input[type=password],[dir=rtl] input[type=url]{direction:ltr}
+[dir=rtl] .task .when{border-left:0;padding-left:0;border-right:3px solid var(--accent);padding-right:7px}
+[dir=rtl] .task.late .when{border-color:#dc2626}[dir=rtl] .task.done .when{border-color:#16a34a}
+[dir=rtl] .split .task button:first-of-type{margin-left:0;margin-right:62px}
+[dir=rtl] button.cell,[dir=rtl] .hero label{text-align:right}
+[dir=rtl] .drawer{inset:0 auto 0 0}
+[dir=rtl] .remind{right:auto;left:18px}
+[dir=rtl] .timeline{border-left:0;padding-left:0;border-right:2px solid var(--line);padding-right:14px}
+@media(prefers-reduced-motion:no-preference){
+  @keyframes slide-rtl{from{transform:translateX(-100%)}}
+  [dir=rtl] .drawer{animation-name:slide-rtl}
+}
+
+/* Dark mode */
+[data-theme=dark]{color-scheme:dark;--navy:#0b1224;--accent:#60a5fa;--bg:#0b1120;--card:#141d31;--line:#26334f;--text:#e5ebf5;--muted:#9aa8c2;--shadow:0 1px 2px #0006}
+[data-theme=dark] nav{background:linear-gradient(180deg,#111b33,#080e1c)}
+[data-theme=dark] :is(button:not(.primary),.btn:not(.primary),input,select,textarea){background-color:#1b263e;border-color:#34425f;color:var(--text)}
+[data-theme=dark] nav button{background-color:#ffffff14;border-color:#ffffff24;color:#fff}
+[data-theme=dark] :is(button.primary,.btn.primary,.pager .dot.on){background:#2563eb;border-color:#2563eb;color:#fff}
+[data-theme=dark] button.danger{color:#fca5a5}
+[data-theme=dark] :is(.drawer,.remind,.deal,.login .card.hero){background-color:var(--card)}
+[data-theme=dark] .remind{border-top-color:#d97706}
+[data-theme=dark] th{background:#19233a}
+[data-theme=dark] tr:hover td,[data-theme=dark] .task[data-open-lead]:hover{background:#1b2740}
+[data-theme=dark] tr.total td{background:#1d2944}
+[data-theme=dark] .col{background:#101829}
+[data-theme=dark] .cell.out{background:#0e1526}
+[data-theme=dark] :is(.pill,.chip.done,.bar){background:#26334f;color:#cbd5e1}
+[data-theme=dark] :is(.pill.good,.chip.ok){background:#14432a;color:#86efac}
+[data-theme=dark] :is(.pill.bad,.chip.late){background:#4c1d1d;color:#fca5a5}
+[data-theme=dark] .pill.warn{background:#46330f;color:#fcd34d}
+[data-theme=dark] :is(.pill.info,.chip:not(.late,.done,.ok),.avatar,.focus){background:#1e3a66;color:#bfdbfe}
+[data-theme=dark] :is(.kpi.red b,.task.late .when){color:#fca5a5}
+[data-theme=dark] .cell.today b{background:#2563eb}
+[data-theme=dark] select.cstat.active{background:#14432a;color:#86efac}
+[data-theme=dark] select.cstat.not_active{background:#4c1d1d;color:#fca5a5}
+[data-theme=dark] select.cstat.out{background:#374151;color:#e5e7eb}
+[data-theme=dark] select.cstat option{background:#1b263e;color:#e5ebf5}
+/* The logo has a white background, so it keeps a white panel of its own. */
+[data-theme=dark] .hero-logo{background:#fff;border-radius:18px;padding:8px}
+[dir=rtl] a.link,[dir=rtl] .pill,[dir=rtl] b{unicode-bidi:isolate}
+[dir=rtl] .task .when{width:64px}[dir=rtl] .split .task button:first-of-type{margin-right:74px}

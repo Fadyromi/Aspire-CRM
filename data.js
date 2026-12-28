@@ -1,6 +1,6 @@
 // Data layer: the same small interface for Supabase (real) and Demo (browser only).
 (function () {
-  const TABLES = ['users', 'lead_sources', 'app_settings', 'contacts', 'deals', 'activities', 'compliance_docs', 'tasks', 'assets', 'daily_prints'];
+  const TABLES = ['users', 'lead_sources', 'app_settings', 'contacts', 'deals', 'activities', 'compliance_docs', 'tasks', 'assets', 'daily_prints', 'client_statuses'];
   const cfg = window.CRM_CONFIG || {};
 
   function supabaseStore() {
@@ -62,7 +62,7 @@
       return d;
     }
     function addContact(o) {
-      const c = row('contacts', { contact_type: 'prospect', ...o });
+      const c = row('contacts', { contact_type: 'survey', ...o });
       row('tasks', { contact_id: c.id, assigned_agent_id: c.assigned_agent_id, title: 'Initial Outreach', done: false, due_at: new Date(Date.now() + db.app_settings[0].followup_hours * 36e5).toISOString() });
       return c;
     }
@@ -101,6 +101,8 @@
     }
     if (!db) seed();
     db.daily_prints ||= [];
+    db.client_statuses ||= [];
+    db.contacts.forEach((c) => { if (!['client', 'marketer', 'survey'].includes(c.contact_type)) c.contact_type = 'survey'; });
     const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date());
 
     function check(t, old, next) {
@@ -115,7 +117,8 @@
         }
         if (old && (role() === 'tc' || !seesContact(old))) deny();
         if (old && !manager() && next.assigned_agent_id !== old.assigned_agent_id) deny('Only admins can assign leads');
-        if (old && role() === 'agent' && ['private', 'email', 'phone', 'contact_type', 'lead_source', 'tags', 'last_contacted_at'].some((k) => next[k] !== old[k])) deny('Agents can only edit the lead name');
+        if (old && role() === 'agent' && next.contact_type !== old.contact_type && old.created_by !== me) deny('You can change the type only on leads you added');
+        if (old && role() === 'agent' && ['created_by', 'private', 'email', 'phone', 'lead_source', 'tags', 'last_contacted_at'].some((k) => next[k] !== old[k])) deny('Agents can only edit the lead name');
       }
       if (t === 'deals') {
         if (old ? !seesDeal(old) : !(manager() || (role() === 'agent' && next.assigned_agent_id === me && seesContact(find('contacts', next.contact_id))))) deny();
@@ -137,6 +140,7 @@
       }
       if (['activities', 'tasks', 'assets'].includes(t) && !seesContact(find('contacts', next.contact_id))) deny();
       if (t === 'assets' && role() === 'tc') deny();
+      if (t === 'client_statuses' && !manager()) deny();
       if (t === 'daily_prints') {
         if (!manager()) deny();
         if (!(next.value >= 0)) deny('Enter a number, 0 or more');
@@ -157,12 +161,13 @@
         out.deals = out.deals.filter(seesDeal);
         const cs = new Set(out.contacts.map((c) => c.id));
         ['activities', 'tasks', 'assets'].forEach((t) => (out[t] = out[t].filter((r) => cs.has(r.contact_id))));
-        if (!manager()) out.daily_prints = [];
+        if (!manager()) out.daily_prints = out.client_statuses = [];
         out.compliance_docs = out.compliance_docs.filter((x) => seesDeal(find('deals', x.deal_id)));
         return out;
       },
       async insert(t, o) {
         check(t, null, o);
+        if (t === 'contacts') o = { ...o, created_by: me };
         if (t === 'contacts' && role() === 'agent') o = { ...o, assigned_agent_id: me, private: true, last_contacted_at: null };
         const r = t === 'contacts' ? addContact(o) : t === 'deals' ? addDeal(o) : t === 'activities' ? addActivity({ ...o, user_id: me }) : row(t, o);
         save(); return r;
@@ -191,6 +196,7 @@
         drop(t, (r) => r.id === id);
         if (t === 'contacts') ['deals', 'activities', 'tasks', 'assets'].forEach((x) => drop(x, (r) => r.contact_id === id));
         drop('compliance_docs', (r) => !find('deals', r.deal_id));
+        drop('client_statuses', (r) => !find('contacts', r.contact_id));
         save();
       },
       async submitPrint(value) {

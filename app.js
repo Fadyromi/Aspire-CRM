@@ -2,7 +2,8 @@
   const S = window.Store;
   const STAGES = { new_lead: 'New Lead', contacted: 'Contacted', qualified: 'Qualified', proposal: 'Proposal / Offer Submitted', under_contract: 'Under Contract / Pending', compliance_review: 'Compliance Review', closed_won: 'Closed Won', closed_lost: 'Closed Lost' };
   const ROLES = { super_admin: 'Super Admin', admin: 'Admin', agent: 'Agent', tc: 'Transaction Coordinator' };
-  const TYPES = { buyer: 'Buyer', seller: 'Seller', prospect: 'Prospect', referral_partner: 'Referral partner' };
+  const TYPES = { client: 'Client', marketer: 'Marketer', survey: 'Survey' };
+  const CSTAT = { active: 'Active', not_active: 'Not Active', out: 'Out' };
   const $ = (s, el = document) => el.querySelector(s);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const money = (n) => 'EGP ' + Math.round(Number(n) || 0).toLocaleString('en-US');
@@ -65,14 +66,14 @@
   function route() { const [page, id] = location.hash.slice(1).split('/'); return { page: page || 'dashboard', id }; }
   function render() {
     const { page, id } = route();
-    const links = [['dashboard', 'Dashboard'], ['contacts', 'Leads & Contacts'], ['pipeline', 'Deal Pipeline'], ...(me.role !== 'tc' ? [['print', 'Daily Print']] : []),
+    const links = [['dashboard', 'Dashboard'], ['contacts', 'Leads & Contacts'], ['pipeline', 'Deal Pipeline'], ...(me.role !== 'tc' ? [['print', 'Daily Print']] : []), ...(isMgr() ? [['clients', 'Signed Clients']] : []),
       ...(settings().assets_enabled ? [['inventory', 'Inventory / Assets']] : []), ...(isMgr() ? [['admin', 'Admin & Settings']] : [])];
     $('#app').innerHTML = `<div class="shell"><nav><div class="brand">Borsa Be Basata<small>Aspire CRM${S.demo ? ' · DEMO' : ''}</small></div>
       ${links.map(([k, l]) => `<a href="#${k}" class="${page === k || (page === 'contact' && k === 'contacts') ? 'on' : ''}">${l}</a>`).join('')}
       <div class="me">${esc(me.name)}<br><span style="opacity:.7">${ROLES[me.role]}</span><br><br><button class="small" id="pw" ${S.demo ? 'hidden' : ''}>Password</button> <button class="small" id="out">Sign out</button></div></nav><main></main></div>`;
     $('#out').onclick = async () => { await S.logout(); $('#toast').hidden = true; loginScreen(); };
     $('#pw').onclick = () => form('Change my password', '<label>New password (8+ characters)<input name="p" type="password" minlength="8" required></label>', (v) => S.changePassword(v.p));
-    const views = { print: dailyPrint, dashboard, contacts, contact: profile, pipeline, inventory, admin };
+    const views = { clients: signedClients, print: dailyPrint, dashboard, contacts, contact: profile, pipeline, inventory, admin };
     (views[page] || dashboard)($('main'), id);
   }
 
@@ -176,10 +177,10 @@
     form(c.id ? 'Edit contact' : 'New lead', `
       <label>First name<input name="first_name" required value="${esc(c.first_name)}"></label>
       <label>Last name<input name="last_name" value="${esc(c.last_name)}"></label>
+      ${me.role !== 'agent' || !c.id || c.created_by === me.id ? `<label>Type<select name="contact_type">${opts(TYPES, c.contact_type || 'survey')}</select></label>` : ''}
       ${me.role === 'agent' && c.id ? '<p class="muted">Only an Admin can change the other details.</p>' : `
       <label>Phone<input name="phone" value="${esc(c.phone)}"></label>
       <label>Email<input name="email" type="email" value="${esc(c.email)}"></label>
-      <label>Type<select name="contact_type">${opts(TYPES, c.contact_type || 'prospect')}</select></label>
       <label>Lead source<select name="lead_source">${opts(sources(c.lead_source), c.lead_source)}</select></label>
       ${isMgr() ? `<label>Assigned to<select name="assigned_agent_id">${opts(agents(), c.assigned_agent_id)}</select></label>` : ''}
       <label>Tags<input name="tags" value="${esc(c.tags)}"></label>`}`,
@@ -205,7 +206,8 @@
         if (!n.first_name || (n.phone && seen.has(n.phone))) continue;
         seen.add(n.phone);
         const c = Object.fromEntries(COLS.map((k) => [k, n[k] || (k === 'last_name' ? '' : null)]));
-        if (!TYPES[c.contact_type]) c.contact_type = 'prospect';
+        c.contact_type = (c.contact_type || '').toLowerCase();
+        if (!Object.hasOwn(TYPES, c.contact_type)) c.contact_type = 'survey';
         good.push(c);
       }
       if (!good.length) return toast('No new rows. Columns needed: first_name (or name), phone. Duplicated phones are skipped.', true);
@@ -239,7 +241,7 @@
     const assets = D.assets.filter((a) => a.contact_id === id);
     const canEdit = me.role !== 'tc';
     el.innerHTML = `<div class="head"><div><h1>${esc(fullName(c))}</h1><span class="muted">${esc(TYPES[c.contact_type])} · Assigned to ${esc(userName(c.assigned_agent_id))}</span></div>
-      <div class="row">${canEdit ? `<button id="edit">${me.role === 'agent' ? 'Edit name' : 'Edit'}</button><button id="newdeal">+ Deal</button>` : ''}<button id="task">+ Task</button>${isMgr() ? '<button class="danger" id="del">Delete</button>' : ''}</div></div>
+      <div class="row">${canEdit ? `<button id="edit">${me.role !== 'agent' ? 'Edit' : c.created_by === me.id ? 'Edit name / type' : 'Edit name'}</button><button id="newdeal">+ Deal</button>` : ''}<button id="task">+ Task</button>${isMgr() ? '<button class="danger" id="del">Delete</button>' : ''}</div></div>
       <div class="card">${pill(...contactStatus(c))} ${c.lead_source ? pill(c.lead_source) : ''} ${(c.tags || '').split(',').filter((t) => t.trim()).map((t) => pill(t.trim(), 'info')).join(' ')}
         <p>Phone: ${esc(c.phone) || '—'} &nbsp; Email: ${esc(c.email) || '—'} &nbsp; Last contact: ${when(c.last_contacted_at)}</p></div>
       <div class="card"><h2>Deals</h2>${deals.map((d) => `<p><a class="link" data-deal="${esc(d.id)}">${esc(d.title)}</a> ${pill(STAGES[d.stage])} ${money(d.deal_value)}</p>`).join('') || '<p class="muted">No deals yet.</p>'}</div>
@@ -375,6 +377,27 @@
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(month.map((r) => ({ date: r.day, agent: safe(userName(r.user_id)), print: +r.value }))), 'Records');
       XLSX.writeFile(wb, `print-${printMonth}.xlsx`);
     };
+  }
+
+  let clientFilter = '';
+  function signedClients(el) {
+    if (!isMgr()) return dashboard(el);
+    // Signed = has at least one Closed Won deal.
+    const all = D.contacts.map((c) => {
+      const won = D.deals.filter((d) => d.contact_id === c.id && d.stage === 'closed_won');
+      const rec = D.client_statuses.find((r) => r.contact_id === c.id);
+      return won.length && { c, rec, status: rec?.status || 'active', signed: won.map((d) => d.closed_at).sort()[0], value: won.reduce((s, d) => s + +d.deal_value, 0) };
+    }).filter(Boolean).sort((a, b) => String(b.signed).localeCompare(String(a.signed)));
+    const rows = all.filter((x) => !clientFilter || x.status === clientFilter);
+    el.innerHTML = `<div class="head"><h1>Signed Clients</h1><select id="cf">${opts({ '': `All (${all.length})`, ...Object.fromEntries(Object.entries(CSTAT).map(([k, l]) => [k, `${l} (${all.filter((x) => x.status === k).length})`])) }, clientFilter)}</select></div>
+      <div class="card table"><table><tr><th>Client</th><th>Phone</th><th>Agent</th><th>Signed</th><th>Value</th><th>Status</th></tr>
+      ${rows.map((x) => `<tr><td><a class="link" href="#contact/${esc(x.c.id)}">${esc(fullName(x.c))}</a></td><td>${esc(x.c.phone)}</td><td>${esc(userName(x.c.assigned_agent_id))}</td><td>${day(x.signed)}</td><td>${money(x.value)}</td>
+        <td><select class="cstat ${x.status}" data-cs="${esc(x.c.id)}" aria-label="Status">${opts(CSTAT, x.status)}</select></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No signed clients here. A client appears after a deal is Closed Won.</td></tr>'}</table></div>`;
+    $('#cf').onchange = (e) => { clientFilter = e.target.value; render(); };
+    el.querySelectorAll('[data-cs]').forEach((x) => (x.onchange = () => {
+      const rec = D.client_statuses.find((r) => r.contact_id === x.dataset.cs);
+      act(() => (rec ? S.update('client_statuses', rec.id, { status: x.value }) : S.insert('client_statuses', { contact_id: x.dataset.cs, status: x.value })), 'Status updated');
+    }));
   }
 
   function admin(el) {

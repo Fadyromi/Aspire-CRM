@@ -109,15 +109,16 @@
   // ---- follow-ups ----
   const ymd = (v) => { const x = new Date(v); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
   const clock = (v) => new Date(v).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-  // A first-outreach reminder is pointless once the lead has signed.
-  const openTasks = () => D.tasks.filter((t) => !t.done && !(t.title === 'Initial Outreach' && byId('contacts', t.contact_id)?.lead_status === 'signed'));
+  // Signed clients are left out of every follow-up count, reminder and the calendar.
+  const isSigned = (t) => byId('contacts', t.contact_id)?.lead_status === 'signed';
+  const openTasks = () => D.tasks.filter((t) => !t.done && !isSigned(t));
   const isLate = (t) => !t.done && new Date(t.due_at) < new Date();
   const byDue = (a, b) => a.due_at.localeCompare(b.due_at);
   const myDue = () => openTasks().filter((t) => t.assigned_agent_id === me.id && ymd(t.due_at) <= ymd(Date.now())).sort(byDue);
   const taskItem = (t, actions = true) => {
     const c = byId('contacts', t.contact_id);
     return `<div class="task ${t.done ? 'done' : isLate(t) ? 'late' : ''}"><div class="when">${clock(t.due_at)}<small>${day(t.due_at).slice(0, 6)}</small></div>
-      <div class="what"><a class="link" href="#contact/${esc(t.contact_id)}">${esc(fullName(c))}</a><div class="muted">${esc(t.title)}${c?.phone ? ' · ' + esc(c.phone) : ''}${isMgr() ? ' · ' + esc(userName(t.assigned_agent_id)) : ''}</div></div>
+      <div class="what"><a class="link" href="#contact/${esc(t.contact_id)}">${esc(fullName(c))}</a><div class="muted">${esc(t.title)}${c?.phone ? ' · ' + esc(c.phone) : ''}</div><div class="muted">Assigned to <b>${esc(userName(t.assigned_agent_id))}</b></div></div>
       ${t.done ? pill('done', 'good') : isLate(t) ? pill('late', 'bad') : ''}
       ${actions && !t.done ? `<button class="small" data-done="${esc(t.id)}">Done</button><button class="small" data-move-task="${esc(t.id)}">Reschedule</button>` : ''}</div>`;
   };
@@ -131,7 +132,7 @@
     }));
   }
   function scheduleForm(date) {
-    const people = D.contacts.slice().sort((a, b) => fullName(a).localeCompare(fullName(b)));
+    const people = D.contacts.filter((c) => c.lead_status !== 'signed').sort((a, b) => fullName(a).localeCompare(fullName(b)));
     form('Schedule follow-up', `<label>Lead or client<select name="contact_id" required>${opts({ '': 'Choose…', ...Object.fromEntries(people.map((c) => [c.id, `${fullName(c)} ${c.phone || ''}`])) })}</select></label>
       <label>Date and time<input name="due_at" type="datetime-local" required value="${date}T10:00"></label><label>What to do<input name="title" required value="Follow-up call"></label>`,
       (v) => S.insert('tasks', { contact_id: v.contact_id, title: v.title, due_at: new Date(v.due_at).toISOString(), assigned_agent_id: byId('contacts', v.contact_id).assigned_agent_id, done: false }));
@@ -169,7 +170,7 @@
     const [y, m] = calMonth.split('-').map(Number);
     const mine = (t) => !isMgr() || !calAgent || t.assigned_agent_id === calAgent;
     const all = D.tasks.filter(mine).sort(byDue), pending = openTasks().filter(mine).sort(byDue);
-    const shown = all.filter((t) => t.done || pending.includes(t));
+    const shown = all.filter((t) => !isSigned(t));
     const start = new Date(y, m - 1, 1);
     start.setDate(1 - start.getDay());
     const cells = [...Array(42)].map((_, i) => { const x = new Date(start); x.setDate(start.getDate() + i); return x; });
@@ -180,7 +181,7 @@
       <div class="split"><div class="card"><div class="head"><h2>${new Date(y, m - 1).toLocaleString('en-GB', { month: 'long', year: 'numeric' })}</h2><div class="row"><button class="small" data-m="-1" aria-label="Previous month">‹</button><button class="small" data-m="0">Today</button><button class="small" data-m="1" aria-label="Next month">›</button></div></div>
         <div class="cal">${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="dow">${d}</div>`).join('')}
         ${cells.map((x) => { const k = ymd(x), ts = shown.filter((t) => ymd(t.due_at) === k); return `<button class="cell ${x.getMonth() !== m - 1 ? 'out' : ''} ${k === today ? 'today' : ''} ${k === calDay ? 'sel' : ''}" data-day="${k}"><b>${x.getDate()}</b>
-          ${ts.slice(0, 3).map((t) => `<span class="chip ${t.done ? 'done' : isLate(t) ? 'late' : ''}">${clock(t.due_at)} ${esc(fullName(byId('contacts', t.contact_id)))}</span>`).join('')}${ts.length > 3 ? `<span class="muted">+${ts.length - 3} more</span>` : ''}</button>`; }).join('')}</div></div>
+          ${ts.slice(0, 3).map((t) => `<span class="chip ${t.done ? 'done' : isLate(t) ? 'late' : ''}" title="Assigned to ${esc(userName(t.assigned_agent_id))}">${clock(t.due_at)} ${esc(fullName(byId('contacts', t.contact_id)))}</span>`).join('')}${ts.length > 3 ? `<span class="muted">+${ts.length - 3} more</span>` : ''}</button>`; }).join('')}</div></div>
       <div><div class="card"><h2>${calDay === today ? 'Today' : day(calDay + 'T12:00')} (${onDay.length})</h2><div class="list">${onDay.map((t) => taskItem(t)).join('') || '<p class="muted">No follow-ups on this day.</p>'}</div></div>
         ${late.length ? `<div class="card"><h2>Late from earlier days (${late.length})</h2><div class="list">${late.map((t) => taskItem(t)).join('')}</div></div>` : ''}</div></div>`;
     $('#sched').onclick = () => scheduleForm(calDay);
@@ -363,8 +364,8 @@
     const tasks = D.tasks.filter((t) => t.contact_id === id).sort((a, b) => a.done - b.done || a.due_at.localeCompare(b.due_at));
     const assets = D.assets.filter((a) => a.contact_id === id);
     const canEdit = me.role !== 'tc';
-    el.innerHTML = `<div class="head"><div><h1>${esc(fullName(c))}</h1><span class="muted">${esc(TYPES[c.contact_type])} · Assigned to ${esc(userName(c.assigned_agent_id))}</span></div>
-      <div class="row">${canEdit ? `<button id="edit">${me.role !== 'agent' ? 'Edit' : c.created_by === me.id ? 'Edit name / type' : 'Edit name'}</button><button id="newdeal">+ Deal</button>` : ''}<button id="task">+ Follow-up</button>${isMgr() ? '<button class="danger" id="del">Delete</button>' : ''}</div></div>
+    el.innerHTML = `<div class="head"><div><h1>${esc(fullName(c))}</h1><span class="muted">${c.lead_status === 'signed' ? 'Client' : 'Lead'} assigned to ${esc(userName(c.assigned_agent_id))} · Type: ${esc(TYPES[c.contact_type])}</span></div>
+      <div class="row">${canEdit ? `<button id="edit">${me.role !== 'agent' ? 'Edit' : c.created_by === me.id ? 'Edit name / type' : 'Edit name'}</button><button id="newdeal">+ Deal</button>` : ''}${c.lead_status === 'signed' ? '' : '<button id="task">+ Follow-up</button>'}${isMgr() ? '<button class="danger" id="del">Delete</button>' : ''}</div></div>
       <div class="card"><span class="muted">Status</span> ${statusSelect(c)} ${c.lead_source ? pill(c.lead_source) : ''} ${(c.tags || '').split(',').filter((t) => t.trim()).map((t) => pill(t.trim(), 'info')).join(' ')}
         <p>Phone: ${esc(c.phone) || '—'} &nbsp; Email: ${esc(c.email) || '—'} &nbsp; Last contact: ${when(c.last_contacted_at)}</p></div>
       <div class="card"><h2>Deals</h2>${deals.map((d) => `<p><a class="link" data-deal="${esc(d.id)}">${esc(d.title)}</a> ${pill(STAGES[d.stage])} ${money(d.deal_value)}</p>`).join('') || '<p class="muted">No deals yet.</p>'}</div>
@@ -372,7 +373,7 @@
         <td>${pill(x.status.replace('_', ' '), { approved: 'good', rejected: 'bad', missing: 'warn', pending_review: 'info' }[x.status])}</td>
         <td>${/^https?:\/\//i.test(x.file_url || '') ? `<a class="link" target="_blank" rel="noopener" href="${esc(x.file_url)}">Open file</a>` : ''}</td>
         <td><button class="small" data-doc="${esc(x.id)}">Update</button></td></tr>`).join('')}</table></div>
-      <div class="card"><h2>Follow-ups</h2>${tasks.map((t) => `<p><label style="display:inline;font-size:14px;color:inherit"><input type="checkbox" style="display:inline;width:auto" data-task="${esc(t.id)}" ${t.done ? 'checked' : ''}> ${esc(t.title)}</label> <span class="muted">${when(t.due_at)}</span> ${!t.done && new Date(t.due_at) < new Date() ? pill('overdue', 'bad') : ''}</p>`).join('') || '<p class="muted">No follow-ups.</p>'}</div>
+      <div class="card"><h2>Follow-ups</h2>${tasks.map((t) => `<p><label style="display:inline;font-size:14px;color:inherit"><input type="checkbox" style="display:inline;width:auto" data-task="${esc(t.id)}" ${t.done ? 'checked' : ''}> ${esc(t.title)}</label> <span class="muted">${when(t.due_at)}</span> ${c.lead_status !== 'signed' && isLate(t) ? pill('overdue', 'bad') : ''}</p>`).join('') || '<p class="muted">No follow-ups.</p>'}</div>
       ${settings().assets_enabled ? `<div class="card"><h2>Properties / Policies / Portfolios</h2>${assets.map((a) => `<p>${pill(a.kind)} ${esc(a.name)} — ${money(a.value)} <span class="muted">${esc(a.status)}</span></p>`).join('') || '<p class="muted">None linked.</p>'}${canEdit ? '<button class="small" id="asset">+ Add</button>' : ''}</div>` : ''}
       <div class="card"><h2>Notes &amp; activity timeline</h2><form id="log" class="row"><select name="type">${opts({ call: 'Call', email: 'Email', sms: 'SMS / WhatsApp', meeting: 'Meeting', note: 'Note' })}</select>
         <input name="summary" required placeholder="What happened?" style="flex:1;min-width:200px"><button class="primary">Add Comment</button></form><br>
@@ -380,7 +381,7 @@
     bindStatus(el);
     $('#log').onsubmit = (e) => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target)); act(() => S.insert('activities', { ...v, contact_id: id, user_id: me.id }), 'Comment added'); };
     if (canEdit) { $('#edit').onclick = () => contactForm(c); $('#newdeal').onclick = () => dealForm({ contact_id: id }); }
-    $('#task').onclick = () => form('New follow-up', '<label>What to do<input name="title" required value="Follow-up call"></label><label>Due<input name="due_at" type="datetime-local" required></label>',
+    if ($('#task')) $('#task').onclick = () => form('New follow-up', '<label>What to do<input name="title" required value="Follow-up call"></label><label>Due<input name="due_at" type="datetime-local" required></label>',
       (v) => S.insert('tasks', { title: v.title, due_at: new Date(v.due_at).toISOString(), contact_id: id, assigned_agent_id: c.assigned_agent_id, done: false }));
     if (isMgr()) $('#del').onclick = async () => { if (confirm('Delete this contact with all deals and history?') && (await act(() => S.remove('contacts', id), 'Deleted'))) location.hash = '#contacts'; };
     el.querySelectorAll('[data-task]').forEach((x) => (x.onchange = () => act(() => S.update('tasks', x.dataset.task, { done: x.checked }))));

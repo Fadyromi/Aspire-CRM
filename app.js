@@ -58,6 +58,7 @@
   }
 
   function loginScreen() {
+    shownPage = null;
     $('#remind').hidden = true; alerted = ''; announced.clear();
     $('#drawer').hidden = true;
     $('#app').innerHTML = `<div class="login"><div class="card"><h1>Welcome to Borsa Be Basata CRM system</h1><p class="muted">Aspire Securities &amp; Bonds CRM</p>
@@ -73,23 +74,46 @@
 
   function route() { const [page, id] = location.hash.slice(1).split('/'); return { page: page || 'dashboard', id }; }
   const avatar = (name) => `<span class="avatar" aria-hidden="true">${esc(String(name || '?').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase())}</span>`;
-  const ICONS = { dashboard: 'M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z', contacts: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c0-4 3-7 7-7s7 3 7 7M17 4a4 4 0 0 1 0 7M18 14c3 1 4 4 4 7',
+  const ICONS = { team: 'M4 20h16M6 16l4-5 3 3 5-8M18 6h-4M18 6v4', dashboard: 'M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z', contacts: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c0-4 3-7 7-7s7 3 7 7M17 4a4 4 0 0 1 0 7M18 14c3 1 4 4 4 7',
     calendar: 'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4', pipeline: 'M3 4h5v16H3zM10 4h5v11h-5zM17 4h4v7h-4z', print: 'M4 20V10M10 20V4M16 20v-7M22 20H2', clients: 'M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6zM8 12l3 3 5-6',
     inventory: 'M3 8h18v12H3zM8 8V5h8v3', admin: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4' };
   const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[k]}"/></svg>`;
+
+  let shownPage = null, animateChart = true;
+  const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Whole-number cards count up from zero.
+  function countUp(el) {
+    if (calm()) return;
+    el.querySelectorAll('.kpi b').forEach((b) => {
+      const text = b.textContent, found = text.match(/[\d,]+/);
+      if (!found) return;
+      const end = Number(found[0].replace(/,/g, '')), t0 = performance.now();
+      const step = (now) => {
+        const p = Math.min((now - t0) / 700, 1);
+        b.textContent = p < 1 ? text.replace(found[0], Math.round(end * (1 - (1 - p) ** 3)).toLocaleString('en-US')) : text;
+        if (p < 1 && b.isConnected) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+  }
 
   function render() {
     const { page, id } = route();
     const section = page !== 'contact' ? page : byId('contacts', id)?.lead_status === 'signed' && me.role !== 'tc' ? 'clients' : 'contacts';
     const links = [['dashboard', 'Dashboard'], ['contacts', 'Leads & Contacts'], ['pipeline', 'Deal Pipeline'], ...(me.role !== 'tc' ? [['calendar', 'Calendar']] : []), ...(me.role !== 'tc' ? [['print', 'Daily Print']] : []), ...(me.role !== 'tc' ? [['clients', 'Signed Clients']] : []),
-      ...(settings().assets_enabled ? [['inventory', 'Inventory / Assets']] : []), ...(isMgr() ? [['admin', 'Admin & Settings']] : [])];
+      ...(settings().assets_enabled ? [['inventory', 'Inventory / Assets']] : []), ...(isMgr() ? [['team', 'Team Performance'], ['admin', 'Admin & Settings']] : [])];
     $('#app').innerHTML = `<div class="shell"><nav><div class="brand">Borsa Be Basata<small>Aspire CRM${S.demo ? ' · DEMO' : ''}</small></div>
       ${links.map(([k, l]) => `<a href="#${k}" class="${section === k ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'calendar' && myDue().length ? `<em>${myDue().length}</em>` : ''}</a>`).join('')}
       <div class="me"><div class="who">${avatar(me.name)}<div>${esc(me.name)}<small>${ROLES[me.role]}</small></div></div><button class="small" id="pw" ${S.demo ? 'hidden' : ''}>Password</button> <button class="small" id="out">Sign out</button></div></nav><main></main></div>`;
     $('#out').onclick = async () => { await S.logout(); $('#toast').hidden = true; loginScreen(); };
     $('#pw').onclick = () => form('Change my password', '<label>New password (8+ characters)<input name="p" type="password" minlength="8" required></label>', (v) => S.changePassword(v.p));
-    const views = { calendar, clients: signedClients, print: dailyPrint, dashboard, contacts, contact: profile, pipeline, inventory, admin };
+    const views = { team, calendar, clients: signedClients, print: dailyPrint, dashboard, contacts, contact: profile, pipeline, inventory, admin };
+    const fresh = shownPage !== location.hash;
+    shownPage = location.hash;
+    if (fresh) $('main').classList.add('enter');
+    animateChart = fresh;
     (views[page] || dashboard)($('main'), id);
+    if (fresh) countUp($('main'));
     reminder();
   }
 
@@ -240,7 +264,7 @@
       chart?.destroy();
       chart = new Chart($('#rev'), { type: 'bar', data: { labels: months.map((x) => x.toLocaleString('en-GB', { month: 'short', year: '2-digit' })),
         datasets: [{ label: 'EGP', backgroundColor: '#2563eb', borderRadius: 6, data: months.map((x) => D.deals.filter((d) => d.stage === 'closed_won' && key(new Date(d.closed_at)) === key(x)).reduce((s, d) => s + +d.estimated_gci, 0)) }] },
-        options: { maintainAspectRatio: false, animation: false, plugins: { legend: { display: false } }, scales: { x: { grid: { display: false } }, y: { border: { display: false } } } } });
+        options: { maintainAspectRatio: false, animation: animateChart && !calm() ? { duration: 900 } : false, plugins: { legend: { display: false } }, scales: { x: { grid: { display: false } }, y: { border: { display: false } } } } });
     }
   }
 
@@ -527,6 +551,83 @@
       const rec = D.client_statuses.find((r) => r.contact_id === x.dataset.cs);
       act(() => (rec ? S.update('client_statuses', rec.id, { status: x.value }) : S.insert('client_statuses', { contact_id: x.dataset.cs, status: x.value })), 'Status updated');
     }));
+  }
+
+  // ---- team performance (Super Admin and Admin) ----
+  let teamMonth = '';
+  const KPIS = [['print_target', 'print', 'Monthly print'], ['comments_target', 'comments', 'Comments added'], ['followups_target', 'followups', 'Follow-ups done'], ['signed_target', 'signed', 'Clients signed'], ['max_late', 'late', 'Late follow-ups (max)']];
+  function agentStats(u, month) {
+    const inMonth = (v) => !!v && ymd(v).slice(0, 7) === month;
+    const current = month === ymd(Date.now()).slice(0, 7);
+    const mine = D.contacts.filter((c) => c.assigned_agent_id === u.id);
+    // A signature is credited to the agent who signed; otherwise to the assigned agent.
+    const credit = (c) => (byId('users', c.signed_by)?.role === 'agent' ? c.signed_by : c.assigned_agent_id);
+    const prints = D.daily_prints.filter((r) => r.user_id === u.id);
+    const actual = {
+      print: prints.filter((r) => r.day.startsWith(month)).reduce((s, r) => s + +r.value, 0),
+      comments: D.activities.filter((a) => a.user_id === u.id && a.type !== 'status_change' && inMonth(a.created_at)).length,
+      followups: D.tasks.filter((t) => t.assigned_agent_id === u.id && t.done && inMonth(t.due_at)).length,
+      signed: D.contacts.filter((c) => c.lead_status === 'signed' && inMonth(c.signed_at) && credit(c) === u.id).length,
+      late: current ? openTasks().filter((t) => t.assigned_agent_id === u.id && isLate(t)).length : null,
+    };
+    const std = D.kpi_standards[0] || {};
+    const kpis = KPIS.map(([col, key, label]) => {
+      const target = std[col] == null ? null : +std[col], value = actual[key];
+      const ratio = target == null || value == null ? null : key === 'late' ? (value <= target ? 1 : 0) : Math.min(value / target, 1);
+      return { key, label, target, value, ratio };
+    });
+    const scored = kpis.filter((k) => k.ratio != null);
+    return { u, prints, actual, kpis, leads: mine.filter((c) => c.lead_status !== 'signed'), signedNow: mine.filter((c) => c.lead_status === 'signed').length,
+      score: scored.length ? Math.round((scored.reduce((s, k) => s + k.ratio, 0) / scored.length) * 100) : null };
+  }
+  const tone = (p) => (p >= 90 ? 'good' : p >= 70 ? 'warn' : 'bad');
+  const bar = (p) => `<div class="bar ${tone(p)}"><i style="width:${p}%"></i></div>`;
+  const scoreCell = (p) => (p == null ? '<span class="muted">No standards yet</span>' : `${pill(`${p}% · ${p >= 90 ? 'Excellent' : p >= 70 ? 'Good' : 'Needs work'}`, tone(p))}${bar(p)}`);
+
+  function standardsForm() {
+    const s = D.kpi_standards[0] || {};
+    const field = (col, label) => `<label>${label}<input name="${col}" type="number" min="${col === 'max_late' ? 0 : 1}" step="${col === 'print_target' ? 'any' : 1}" value="${esc(s[col] ?? '')}" placeholder="Not measured"></label>`;
+    form('KPI standards (per agent, per month)', `<p class="muted">Leave a field empty to leave it out of the score.</p>${field('print_target', 'Monthly print target')}${field('comments_target', 'Comments per month')}${field('followups_target', 'Follow-ups done per month')}${field('signed_target', 'Clients signed per month')}${field('max_late', 'Most late follow-ups allowed')}`,
+      (v) => S.update('kpi_standards', 1, Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x === '' ? null : +x]))));
+  }
+
+  function team(el, id) {
+    if (!isMgr()) return dashboard(el);
+    const today = ymd(Date.now());
+    teamMonth ||= today.slice(0, 7);
+    const people = D.users.filter((u) => u.role !== 'tc' && u.status === 'active');
+    const u = people.find((x) => x.id === id);
+    const controls = `<div class="row"><input type="month" id="tmonth" value="${teamMonth}">${isSuper() ? '<button class="primary" id="std">Set KPI standards</button>' : ''}</div>`;
+    if (!u) {
+      const rows = people.map((p) => agentStats(p, teamMonth)).sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || b.actual.print - a.actual.print);
+      el.innerHTML = `<div class="head"><h1>Team Performance</h1>${controls}</div>
+        <div class="card table"><table><tr><th>Agent</th><th>Leads</th><th>Month print</th><th>Comments</th><th>Follow-ups done</th><th>Signed</th><th>Late now</th><th>KPI score</th></tr>
+        ${rows.map((x) => `<tr><td>${avatar(x.u.name)} <a class="link" href="#team/${esc(x.u.id)}">${esc(x.u.name)}</a></td><td>${x.leads.length}</td><td><b>${num(x.actual.print)}</b></td><td>${x.actual.comments}</td><td>${x.actual.followups}</td><td>${x.actual.signed}</td><td>${x.actual.late ?? '—'}</td><td>${scoreCell(x.score)}</td></tr>`).join('')}</table></div>
+        <p class="muted">Select an agent to see their leads, daily print, KPI and calendar.</p>`;
+    } else {
+      const x = agentStats(u, teamMonth);
+      const [y, m] = teamMonth.split('-').map(Number);
+      const days = [...Array(new Date(y, m, 0).getDate())].map((_, i) => `${teamMonth}-${String(i + 1).padStart(2, '0')}`);
+      const printOn = Object.fromEntries(x.prints.map((r) => [r.day, +r.value]));
+      const months = [...new Set([...x.prints.map((r) => r.day.slice(0, 7)), teamMonth])].sort().reverse();
+      const tasks = D.tasks.filter((t) => t.assigned_agent_id === u.id && !isSigned(t) && ymd(t.due_at).startsWith(teamMonth)).sort(byDue);
+      const blank = new Date(y, m - 1, 1).getDay();
+      el.innerHTML = `<div class="head"><div><a class="link" href="#team">‹ All agents</a><h1>${avatar(u.name)} ${esc(u.name)}</h1></div>${controls}</div>
+        <div class="card"><div class="head"><h2>KPI for ${new Date(y, m - 1).toLocaleString('en-GB', { month: 'long', year: 'numeric' })}</h2><div style="min-width:200px">${scoreCell(x.score)}</div></div>
+          <div class="grid">${x.kpis.map((k) => `<div class="metric"><span class="muted">${k.label}</span><b>${k.value == null ? '—' : num(k.value)}${k.target == null ? '' : `<small> / ${num(k.target)}</small>`}</b>${k.ratio == null ? '<span class="muted">not scored</span>' : bar(Math.round(k.ratio * 100))}</div>`).join('')}</div></div>
+        <div class="card table"><h2>Leads assigned (${x.leads.length}) <span class="muted">+ ${x.signedNow} signed client(s)</span></h2><div class="scroll"><table><tr><th>Lead</th><th>Phone</th><th>Status</th><th>Last contact</th></tr>
+          ${x.leads.map((c) => `<tr><td><a class="link" href="#contact/${esc(c.id)}">${esc(fullName(c))}</a></td><td>${esc(c.phone)}</td><td>${pill(...contactStatus(c))}</td><td>${when(c.last_contacted_at)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No leads assigned.</td></tr>'}</table></div></div>
+        <div class="two"><div class="card table"><h2>Daily print: total ${num(x.actual.print)}</h2><div class="scroll"><table><tr><th>Day</th><th>Print</th></tr>
+          ${days.map((d) => `<tr><td>${new Date(d + 'T12:00').toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' })}</td><td>${d in printOn ? `<b>${num(printOn[d])}</b>` : '<span class="muted">—</span>'}</td></tr>`).join('')}</table></div></div>
+        <div class="card table"><h2>Total each month</h2><table><tr><th>Month</th><th>Days entered</th><th>Total</th></tr>
+          ${months.map((mm) => { const rs = x.prints.filter((r) => r.day.startsWith(mm)); return `<tr><td>${new Date(mm + '-15').toLocaleString('en-GB', { month: 'long', year: 'numeric' })}</td><td>${rs.length}</td><td><b>${num(rs.reduce((s, r) => s + +r.value, 0))}</b></td></tr>`; }).join('')}</table></div></div>
+        <div class="card"><h2>Calendar review: ${tasks.filter((t) => t.done).length} done · ${tasks.filter(isLate).length} late · ${tasks.filter((t) => !t.done && !isLate(t)).length} upcoming</h2>
+          <div class="split"><div class="cal">${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="dow">${d}</div>`).join('')}${'<div></div>'.repeat(blank)}
+            ${days.map((d) => { const ts = tasks.filter((t) => ymd(t.due_at) === d), c = (f) => ts.filter(f).length; return `<div class="cell ${d === today ? 'today' : ''}"><b>${+d.slice(8)}</b>${c((t) => t.done) ? `<span class="chip ok">${c((t) => t.done)} done</span>` : ''}${c(isLate) ? `<span class="chip late">${c(isLate)} late</span>` : ''}${c((t) => !t.done && !isLate(t)) ? `<span class="chip">${c((t) => !t.done && !isLate(t))} due</span>` : ''}</div>`; }).join('')}</div>
+          <div class="list">${tasks.map((t) => taskItem(t, false)).join('') || '<p class="muted">No follow-ups this month.</p>'}</div></div></div>`;
+    }
+    $('#tmonth').onchange = (e) => { if (e.target.value) { teamMonth = e.target.value; render(); } };
+    if ($('#std')) $('#std').onclick = standardsForm;
   }
 
   function admin(el) {

@@ -1,6 +1,6 @@
 // Data layer: the same small interface for Supabase (real) and Demo (browser only).
 (function () {
-  const TABLES = ['users', 'lead_sources', 'app_settings', 'contacts', 'deals', 'activities', 'compliance_docs', 'tasks', 'assets', 'daily_prints', 'client_statuses'];
+  const TABLES = ['users', 'lead_sources', 'app_settings', 'contacts', 'deals', 'activities', 'compliance_docs', 'tasks', 'assets', 'daily_prints', 'client_statuses', 'kpi_standards'];
   const cfg = window.CRM_CONFIG || {};
 
   function supabaseStore() {
@@ -107,6 +107,9 @@
     if (!db) seed();
     db.daily_prints ||= [];
     db.client_statuses ||= [];
+    db.kpi_standards ||= [];
+    const ensureKpi = () => { if (!db.kpi_standards.length) db.kpi_standards.push({ id: 1, print_target: null, comments_target: null, followups_target: null, signed_target: null, max_late: null }); };
+    ensureKpi();
     const setStatus = (c, v) => {
       const from = c.lead_status;
       Object.assign(c, { lead_status: v, signed_at: v === 'signed' ? c.signed_at || now() : null, signed_by: v === 'signed' ? me : null });
@@ -158,6 +161,7 @@
       if (['activities', 'tasks', 'assets'].includes(t) && !seesContact(find('contacts', next.contact_id))) deny();
       if (t === 'assets' && role() === 'tc') deny();
       if (t === 'client_statuses' && !manager()) deny();
+      if (t === 'kpi_standards' && role() !== 'super_admin') deny('Only the Super Admin sets KPI standards');
       if (t === 'daily_prints') {
         if (!manager()) deny();
         if (!(next.value >= 0)) deny('Enter a number, 0 or more');
@@ -178,7 +182,7 @@
         out.deals = out.deals.filter(seesDeal);
         const cs = new Set(out.contacts.map((c) => c.id));
         ['activities', 'tasks', 'assets'].forEach((t) => (out[t] = out[t].filter((r) => cs.has(r.contact_id))));
-        if (!manager()) out.daily_prints = out.client_statuses = [];
+        if (!manager()) out.daily_prints = out.client_statuses = out.kpi_standards = [];
         out.compliance_docs = out.compliance_docs.filter((x) => seesDeal(find('deals', x.deal_id)));
         return out;
       },
@@ -191,7 +195,7 @@
         save(); return r;
       },
       async update(t, id, patch) {
-        const old = t === 'app_settings' ? db.app_settings[0] : find(t, id);
+        const old = ['app_settings', 'kpi_standards'].includes(t) ? db[t][0] : find(t, id);
         if (!old) deny();
         const next = { ...old, ...patch };
         check(t, old, next);
@@ -242,7 +246,7 @@
         }
         save();
       },
-      reset() { seed(); backfill(); save(); },
+      reset() { seed(); backfill(); ensureKpi(); save(); },
     };
   }
 

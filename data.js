@@ -23,6 +23,7 @@
       async changePassword(password) { must(await sb.auth.updateUser({ password })); },
       async load() { const rows = await Promise.all(TABLES.map(all)); return Object.fromEntries(TABLES.map((t, i) => [t, rows[i]])); },
       async insert(t, row) { return changed(await sb.from(t).insert(row).select()); },
+      async insertMany(t, rows) { changed(await sb.from(t).insert(rows).select('id')); },
       async update(t, id, patch) { return changed(await sb.from(t).update(patch).eq('id', id).select()); },
       async remove(t, id) { changed(await sb.from(t).delete().eq('id', id).select()); },
       async submitPrint(value) { must(await sb.rpc('submit_print', { p_value: value })); },
@@ -84,7 +85,7 @@
       person('u2', 'Demo Agent', 'agent@demo.local', 'agent');
       person('u3', 'Demo Coordinator', 'tc@demo.local', 'tc');
       db.app_settings.push({ id: 1, stale_days: 7, followup_hours: 2, assets_enabled: true, required_docs: ['National ID copy', 'Account opening agreement', 'KYC / investor profile', 'Risk disclosure acknowledgement', 'Unified investor code (MCDR)'] });
-      ['Facebook ad', 'Facebook reel', 'Seminar', 'WhatsApp', 'Referral', 'Website', 'Walk-in'].forEach((name) => row('lead_sources', { name }));
+      ['Facebook ad', 'Facebook reel', 'Seminar', 'WhatsApp', 'Referral', 'Website', 'Walk-in', 'Data Mining'].forEach((name) => row('lead_sources', { name }));
       const names = ['Ahmed Hassan', 'Mona Adel', 'Karim Samir', 'Sara Mahmoud', 'Omar Fathy', 'Nour Ibrahim', 'Youssef Nabil', 'Hala Mostafa', 'Tamer Ezzat', 'Dina Sherif', 'Mahmoud Gamal', 'Rania Fouad', 'Hossam Ali', 'Laila Kamal', 'Amr Zaki'];
       const src = ['Facebook ad', 'Facebook reel', 'Seminar', 'WhatsApp', 'Referral', 'Website'];
       const stages = ['new_lead', 'contacted', 'qualified', 'proposal', 'under_contract', 'compliance_review', 'closed_won', 'closed_lost', 'closed_won', 'qualified'];
@@ -110,6 +111,8 @@
     db.kpi_standards ||= [];
     const ensureKpi = () => { if (!db.kpi_standards.length) db.kpi_standards.push({ id: 1, print_target: null, comments_target: null, followups_target: null, signed_target: null, max_late: null }); };
     ensureKpi();
+    const ensureSource = () => { if (!db.lead_sources.some((s) => s.name === 'Data Mining')) row('lead_sources', { name: 'Data Mining' }); };
+    ensureSource();
     const setStatus = (c, v) => {
       const from = c.lead_status;
       Object.assign(c, { lead_status: v, signed_at: v === 'signed' ? c.signed_at || now() : null, signed_by: v === 'signed' ? me : null });
@@ -194,6 +197,7 @@
         if (t === 'deals' && r.stage === 'closed_won') setStatus(find('contacts', r.contact_id), 'signed');
         save(); return r;
       },
+      async insertMany(t, rows) { for (const o of rows) await this.insert(t, o); },
       async update(t, id, patch) {
         const old = ['app_settings', 'kpi_standards'].includes(t) ? db[t][0] : find(t, id);
         if (!old) deny();

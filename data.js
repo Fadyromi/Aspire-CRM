@@ -19,7 +19,16 @@
       demo: false,
       async userId() { return (await sb.auth.getSession()).data.session?.user.id || null; },
       async login(email, password) { must(await sb.auth.signInWithPassword({ email, password })); },
-      async logout() { await sb.auth.signOut(); },
+      async logout() { await sb.rpc('session_end'); await sb.auth.signOut(); },
+      async ping() { must(await sb.rpc('session_ping')); },
+      async sessions(from, to) {
+        let out = [];
+        for (let i = 0; ; i += 1000) {
+          const page = must(await sb.from('user_sessions').select('*').gte('started_at', from).lt('started_at', to).order('started_at', { ascending: false }).order('id').range(i, i + 999));
+          out = out.concat(page);
+          if (page.length < 1000) return out;
+        }
+      },
       async changePassword(password) { must(await sb.auth.updateUser({ password })); },
       async load() { const rows = await Promise.all(TABLES.map(all)); return Object.fromEntries(TABLES.map((t, i) => [t, rows[i]])); },
       async insert(t, row) { return changed(await sb.from(t).insert(row).select()); },
@@ -107,6 +116,8 @@
     }
     if (!db) seed();
     db.daily_prints ||= [];
+    db.user_sessions ||= [];
+    const liveSession = () => db.user_sessions.find((s) => s.user_id === me && !s.ended_at && Date.now() - new Date(s.last_seen_at) < 3e5);
     db.client_statuses ||= [];
     db.kpi_standards ||= [];
     const ensureKpi = () => { if (!db.kpi_standards.length) db.kpi_standards.push({ id: 1, print_target: null, comments_target: null, followups_target: null, signed_target: null, max_late: null }); };
@@ -176,7 +187,17 @@
       demo: true,
       async userId() { return me && find('users', me) ? me : null; },
       async login(email) { const u = db.users.find((x) => x.email === email && x.status === 'active'); if (!u) deny('Unknown or inactive account'); me = u.id; save(); },
-      async logout() { me = null; save(); },
+      async logout() { const s = liveSession(); if (s) s.ended_at = s.last_seen_at = now(); me = null; save(); },
+      async ping() {
+        if (!user()) return;
+        const s = liveSession();
+        if (s) s.last_seen_at = now(); else db.user_sessions.push({ id: uid(), user_id: me, started_at: now(), last_seen_at: now(), ended_at: null });
+        save();
+      },
+      async sessions(from, to) {
+        if (role() !== 'super_admin') return [];
+        return db.user_sessions.filter((s) => s.started_at >= from && s.started_at < to).map((s) => ({ ...s })).sort((a, b) => b.started_at.localeCompare(a.started_at));
+      },
       async changePassword() { deny('Passwords are not used in demo mode'); },
       async load() {
         if (!user()) return Object.fromEntries(TABLES.map((t) => [t, t === 'users' ? db.users.filter((u) => u.id === me) : []]));

@@ -164,3 +164,9 @@ div.login>.prefs button{box-shadow:0 4px 14px #0004}
 [data-theme=dark] .hero-logo{background:#fff;border-radius:18px;padding:8px}
 [dir=rtl] a.link,[dir=rtl] .pill,[dir=rtl] b{unicode-bidi:isolate}
 [dir=rtl] .task .when{width:64px}[dir=rtl] .split .task button:first-of-type{margin-right:74px}
+
+/* WhatsApp button */
+td.phone{white-space:nowrap}
+a.btn.wa,[data-theme=dark] a.btn.wa{background:#dcfce7;border-color:#16a34a;color:#14532d;margin-inline-start:6px;white-space:nowrap}
+[data-theme=dark] a.btn.wa{background:#14432a;color:#bbf7d0}
+a.btn.wa{padding:3px 9px;font-size:12px}

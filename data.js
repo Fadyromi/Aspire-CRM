@@ -1,6 +1,6 @@
 // Data layer: the same small interface for Supabase (real) and Demo (browser only).
 (function () {
-  const TABLES = ['users', 'lead_sources', 'app_settings', 'contacts', 'deals', 'activities', 'compliance_docs', 'tasks', 'assets', 'daily_prints', 'client_statuses', 'kpi_standards'];
+  const TABLES = ['users', 'lead_sources', 'app_settings', 'contacts', 'deals', 'activities', 'compliance_docs', 'tasks', 'assets', 'daily_prints', 'client_statuses', 'kpi_standards', 'seminars', 'seminar_people'];
   const cfg = window.CRM_CONFIG || {};
 
   function supabaseStore() {
@@ -36,6 +36,9 @@
       async update(t, id, patch) { return changed(await sb.from(t).update(patch).eq('id', id).select()); },
       // Leads go to the Recycle Bin instead of being erased.
       async remove(t, id) { if (t === 'contacts') return void must(await sb.rpc('trash_lead', { p: id })); changed(await sb.from(t).delete().eq('id', id).select()); },
+      async merge(keep, dup) { must(await sb.rpc('merge_leads', { p_keep: keep, p_dup: dup })); },
+      async deleteComment(id) { must(await sb.rpc('delete_comment', { p: id })); },
+      async setPhoto(photo) { must(await sb.rpc('set_my_photo', { p: photo })); },
       async bin() { return must(await sb.rpc('deleted_leads')); },
       async restore(id) { must(await sb.rpc('restore_lead', { p: id })); },
       async purge(id) { must(await sb.rpc('purge_lead', { p: id })); },
@@ -129,6 +132,8 @@
     const ensureSource = () => { if (!db.lead_sources.some((s) => s.name === 'Data Mining')) row('lead_sources', { name: 'Data Mining' }); };
     ensureSource();
     db.bin ||= [];
+    db.seminars ||= [];
+    db.seminar_people ||= [];
     db.app_settings[0] = {
       pipeline_enabled: true, signup_enabled: false, quiet_days: 5,
       wa_templates: [
@@ -138,7 +143,7 @@
       ],
       ...db.app_settings[0],
     };
-    const HISTORY = ['deals', 'activities', 'tasks', 'assets'];
+    const HISTORY = ['deals', 'activities', 'tasks', 'assets', 'seminar_people'];
     const emptyOld = () => (db.bin = db.bin.filter((x) => Date.now() - new Date(x.deleted_at) < 30 * 864e5));
     const setStatus = (c, v) => {
       const from = c.lead_status;
@@ -167,7 +172,7 @@
         if (old && (role() === 'tc' || !seesContact(old))) deny();
         if (old && !manager() && next.assigned_agent_id !== old.assigned_agent_id) deny('Only admins can assign leads');
         if (old && role() === 'agent' && next.contact_type !== old.contact_type && old.created_by !== me) deny('You can change the type only on leads you added');
-        if (old && role() === 'agent' && ['signed_at', 'signed_by', 'created_by', 'private', 'email', 'phone', 'lead_source', 'tags', 'last_contacted_at'].some((k) => next[k] !== old[k])) deny('Agents can only edit the lead name');
+        if (old && role() === 'agent' && ['signed_at', 'signed_by', 'created_by', 'private', 'email', 'phone', 'lead_source', 'tags', 'last_contacted_at', 'referred_by'].some((k) => (next[k] ?? null) !== (old[k] ?? null))) deny('Agents can only edit the lead name');
         if (old && role() === 'agent' && old.lead_status === 'signed' && next.lead_status !== 'signed') deny('Only admins can move a signed client back to leads');
       }
       if (t === 'deals') {
@@ -195,6 +200,8 @@
         if (old.user_id !== me || old.type === 'status_change' || next.type === 'status_change' || cairo(old.created_at) !== today()) deny('You can edit your own comments only on the day you posted them');
       }
       if (t === 'client_statuses' && !manager()) deny();
+      if (t === 'seminars' && !manager()) deny();
+      if (t === 'seminar_people' && (role() === 'tc' || !seesContact(find('contacts', next.contact_id)))) deny();
       if (t === 'kpi_standards' && role() !== 'super_admin') deny('Only the Super Admin sets KPI standards');
       if (t === 'daily_prints') {
         if (!manager()) deny();
@@ -225,7 +232,8 @@
         out.contacts = out.contacts.filter(seesContact);
         out.deals = out.deals.filter(seesDeal);
         const cs = new Set(out.contacts.map((c) => c.id));
-        ['activities', 'tasks', 'assets'].forEach((t) => (out[t] = out[t].filter((r) => cs.has(r.contact_id))));
+        ['activities', 'tasks', 'assets', 'seminar_people'].forEach((t) => (out[t] = out[t].filter((r) => cs.has(r.contact_id))));
+        if (role() === 'tc') out.seminars = out.seminar_people = [];
         if (!manager()) out.daily_prints = out.client_statuses = out.kpi_standards = [];
         out.compliance_docs = out.compliance_docs.filter((x) => seesDeal(find('deals', x.deal_id)));
         return out;
@@ -263,7 +271,9 @@
         save(); return old;
       },
       async remove(t, id) {
-        if (role() !== 'super_admin' && !(['lead_sources', 'contacts'].includes(t) && manager())) deny();
+        const mayRemove = role() === 'super_admin' || (['lead_sources', 'contacts', 'seminars'].includes(t) && manager()) ||
+          (t === 'seminar_people' && role() !== 'tc' && seesContact(find('contacts', find(t, id)?.contact_id)));
+        if (!mayRemove) deny();
         if (t === 'contacts') {
           const contact = find('contacts', id);
           if (!contact) deny();
@@ -275,10 +285,38 @@
         }
         const drop = (table, fn) => (db[table] = db[table].filter((r) => !fn(r)));
         drop(t, (r) => r.id === id);
+        if (t === 'seminars') drop('seminar_people', (r) => r.seminar_id === id);
         if (t === 'contacts') HISTORY.forEach((x) => drop(x, (r) => r.contact_id === id));
         drop('compliance_docs', (r) => !find('deals', r.deal_id));
         drop('client_statuses', (r) => !find('contacts', r.contact_id));
         save();
+      },
+      async deleteComment(id) {
+        const a = find('activities', id);
+        const cairo = (v) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(v));
+        if (!a || a.user_id !== me || a.deleted_at || a.type === 'status_change' || cairo(a.created_at) !== cairo(Date.now())) deny('You can delete your own comments only on the day you posted them');
+        a.summary = ''; a.deleted_at = now();
+        save();
+      },
+      async setPhoto(photo) { find('users', me).photo = photo; save(); },
+      async merge(keepId, dupId) {
+        if (!manager()) deny();
+        const k = find('contacts', keepId), d = find('contacts', dupId);
+        if (!k || !d || k === d) deny();
+        if (db.tasks.some((x) => x.contact_id === k.id && x.title === 'Initial Outreach')) db.tasks = db.tasks.filter((x) => !(x.contact_id === d.id && !x.done && x.title === 'Initial Outreach'));
+        db.seminar_people.filter((x) => x.contact_id === d.id).forEach((x) => {
+          const same = db.seminar_people.find((y) => y.contact_id === k.id && y.seminar_id === x.seminar_id);
+          if (same) same.attended ||= x.attended; else x.contact_id = k.id;
+        });
+        ['deals', 'activities', 'tasks', 'assets'].forEach((t) => db[t].forEach((r) => { if (r.contact_id === d.id) r.contact_id = k.id; }));
+        if (!db.client_statuses.some((x) => x.contact_id === k.id)) db.client_statuses.forEach((x) => { if (x.contact_id === d.id) x.contact_id = k.id; });
+        db.contacts.forEach((c) => { if (c.referred_by === d.id && c !== k) c.referred_by = k.id; });
+        ['last_name', 'phone', 'email', 'lead_source', 'tags', 'assigned_agent_id', 'temperature', 'referred_by'].forEach((f) => { k[f] ||= d[f]; });
+        if (k.referred_by === k.id) k.referred_by = null;
+        if (d.last_contacted_at > (k.last_contacted_at || '')) k.last_contacted_at = d.last_contacted_at;
+        if (d.lead_status === 'signed' || (k.lead_status === 'new' && d.lead_status !== 'new')) { k.signed_at = d.signed_at; k.signed_by = d.signed_by; k.lead_status = d.lead_status; }
+        db.tasks.forEach((x) => { if (x.contact_id === k.id && !x.done) x.assigned_agent_id = k.assigned_agent_id; });
+        await this.remove('contacts', d.id);
       },
       async bin() {
         if (!manager()) return [];

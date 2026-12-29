@@ -6,7 +6,7 @@
   const STAGES = { new_lead: 'New Lead', contacted: 'Contacted', qualified: 'Qualified', proposal: 'Proposal / Offer Submitted', under_contract: 'Under Contract / Pending', compliance_review: 'Compliance Review', closed_won: 'Closed Won', closed_lost: 'Closed Lost' };
   const ROLES = { super_admin: 'Super Admin', admin: 'Admin', agent: 'Agent', tc: 'Transaction Coordinator' };
   const TYPES = { client: 'Client', marketer: 'Marketer', survey: 'Survey' };
-  const LSTAT = { new: 'New', contacted: 'Contacted', interested: 'Interested', not_interested: 'Not Interested', negotiating: 'Negotiating', signed: 'Signed' };
+  const LSTAT = { new: 'New', contacted: 'Contacted', interested: 'Interested', not_interested: 'Not Interested', no_answer: 'No Answer', negotiating: 'Negotiating', canceled: 'Canceled', signed: 'Signed' };
   const CSTAT = { active: 'Active', not_active: 'Not Active', out: 'Out' };
   const $ = (s, el = document) => el.querySelector(s);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -17,7 +17,7 @@
   const opts = (map, sel) => Object.entries(map).map(([v, l]) => `<option value="${esc(v)}" ${v === (sel ?? '') ? 'selected' : ''}>${esc(l)}</option>`).join('');
 
   if (!document.querySelector('#remind')) document.body.insertAdjacentHTML('beforeend', '<aside id="remind" class="remind" hidden></aside>');
-  let D, me, filters = { q: '', source: '', agent: '', status: '' }, listView = false, chart, lastDraw;
+  let D, me, filters = { q: '', source: '', agent: '', status: '', temp: '' }, listView = false, chart, lastDraw;
   const isMgr = () => ['super_admin', 'admin'].includes(me.role);
   const isSuper = () => me.role === 'super_admin';
   const byId = (t, id) => D[t].find((r) => r.id === id);
@@ -29,28 +29,35 @@
   const open = (d) => !d.stage.startsWith('closed');
   const stale = (d) => open(d) && Date.now() - new Date(d.last_activity_at) > settings().stale_days * 864e5;
   const missingDocs = (d) => D.compliance_docs.filter((x) => x.deal_id === d.id && x.required && x.status !== 'approved');
-  const LCOLOR = { new: 'warn', contacted: 'info', interested: 'info', not_interested: 'bad', negotiating: 'info', signed: 'good' };
+  const LCOLOR = { new: 'warn', contacted: 'info', interested: 'info', not_interested: 'bad', no_answer: 'warn', negotiating: 'info', canceled: 'bad', signed: 'good' };
   const contactStatus = (c) => [LSTAT[c.lead_status] || 'New', LCOLOR[c.lead_status] || 'warn'];
   // Coordinators cannot change status; agents cannot move a signed client back.
   const canStatus = (c) => me.role !== 'tc' && (isMgr() || c.lead_status !== 'signed');
   const statusSelect = (c) => (canStatus(c) ? `<select data-ls="${esc(c.id)}" aria-label="Lead status">${opts(LSTAT, c.lead_status)}</select>` : pill(...contactStatus(c)));
   function bindStatus(el) {
+    el.querySelectorAll('[data-temp]').forEach((x) => (x.onchange = () => {
+      x.className = 'temp ' + x.value;
+      act(() => S.update('contacts', x.dataset.temp, { temperature: x.value || null }), 'Saved');
+    }));
     el.querySelectorAll('[data-ls]').forEach((x) => (x.onchange = () => {
       const c = byId('contacts', x.dataset.ls), v = x.value;
       if (v === 'signed' && !confirm(`Mark ${fullName(c)} as Signed? They move to Signed Clients${isMgr() ? '.' : ' and only an Admin can move them back.'}`)) return render();
-      act(() => S.update('contacts', c.id, { lead_status: v }), v === 'signed' ? 'Moved to Signed Clients' : 'Status updated');
+      if (v === 'not_interested') return askReason(c);
+      act(() => S.update('contacts', c.id, c.not_interested_reason ? { lead_status: v, not_interested_reason: null } : { lead_status: v }), v === 'signed' ? 'Moved to Signed Clients' : 'Status updated');
     }));
   }
 
   // ---- Arabic and dark mode ----
   // The screens are written in English. In Arabic, fixed wording is swapped as it appears
   // on the page; names, notes and other typed data are left as they are.
-  const AR = {"Campaigns": "الحملات", "Where leads come from, and how many sign": "مصادر العملاء وعدد المتعاقدين", "All time": "كل الفترات", "Leads added": "العملاء المضافون", "Contacted": "تم التواصل", "Signed rate": "نسبة التعاقد", "No source": "بدون مصدر", "No leads in this period.": "لا يوجد عملاء في هذه الفترة.", "Backup": "نسخة احتياطية", "Download backup": "تحميل نسخة احتياطية", "Backup downloaded": "تم تحميل النسخة الاحتياطية", "Download leads, comments, deals and follow-ups as one Excel file. Do this every week and keep it somewhere safe.": "حمّل العملاء والتعليقات والصفقات والمتابعات في ملف Excel واحد. افعل ذلك أسبوعياً واحفظه في مكان آمن.", "Recycle Bin": "سلة المحذوفات", "Deleted leads can be restored for 30 days.": "يمكن استرجاع العملاء المحذوفين خلال 30 يوماً.", "The Recycle Bin is empty.": "سلة المحذوفات فارغة.", "Restore": "استرجاع", "Delete forever": "حذف نهائي", "Deleted": "تم الحذف", "By": "بواسطة", "Lead restored": "تم استرجاع العميل", "Deleted forever": "تم الحذف نهائياً", "Delete this lead forever? This cannot be undone.": "حذف هذا العميل نهائياً؟ لا يمكن التراجع.", "Moved to Recycle Bin": "تم النقل إلى سلة المحذوفات", "Move this contact to the Recycle Bin? You can restore it for 30 days.": "نقل جهة الاتصال إلى سلة المحذوفات؟ يمكنك استرجاعها خلال 30 يوماً.", "Sign-up form & QR code": "نموذج التسجيل ورمز QR", "Turn the form on": "تشغيل النموذج", "Turn the form off": "إيقاف النموذج", "Form is open": "النموذج مفتوح", "Form is closed": "النموذج مغلق", "People type their name and mobile number, and appear in Leads as Unassigned.": "يكتب الزائر اسمه ورقم موبايله فيظهر في العملاء كغير مسند.", "The form works on the live site only.": "النموذج يعمل على الموقع الفعلي فقط.", "Where will you share it?": "أين ستنشره؟", "Link": "الرابط", "Copy link": "نسخ الرابط", "Link copied": "تم نسخ الرابط", "Show QR code": "عرض رمز QR", "Download QR code": "تحميل رمز QR", "Could not load the QR code tool": "تعذر تحميل أداة رمز QR", "WhatsApp messages": "رسائل واتساب", "Use {name} for the lead's first name and {agent} for the sender. Leave a row empty to remove it.": "اكتب {name} لاسم العميل و {agent} لاسم المرسل. اترك الصف فارغاً لحذفه.", "Message name": "اسم الرسالة", "Message text": "نص الرسالة", "Save messages": "حفظ الرسائل", "Messages saved": "تم حفظ الرسائل", "Empty chat": "محادثة فارغة", "Welcome": "ترحيب", "Free technical analysis": "التحليل الفني المجاني", "Seminar invitation": "دعوة للندوة", "Next follow-up": "المتابعة القادمة", "When should this lead be contacted again? Close to skip.": "متى يجب التواصل مع العميل مرة أخرى؟ اضغط إغلاق للتخطي.", "No recent contact": "بدون تواصل مؤخراً", "Show a lead as not contacted after (days)": "اعتبار العميل بدون تواصل بعد (أيام)", "Deal Pipeline & compliance documents": "مسار الصفقات ومستندات الامتثال", "Edit comment": "تعديل التعليق", "Comment": "التعليق", "edited": "معدل", "Write the comment first": "اكتب التعليق أولاً", "You can edit your own comments only on the day you posted them": "يمكنك تعديل تعليقاتك في نفس يوم كتابتها فقط", "Contacted via WhatsApp": "تم التواصل عبر واتساب", "Loading": "جار التحميل", "Send via WhatsApp": "إرسال عبر واتساب", "Phone:": "الهاتف", "Email:": "البريد", "Last contact:": "آخر تواصل", "Dashboard": "لوحة التحكم", "Leads & Contacts": "العملاء المحتملون وجهات الاتصال", "Deal Pipeline": "مسار الصفقات", "Calendar": "التقويم", "Daily Print": "البرنت اليومي", "Signed Clients": "العملاء المتعاقدون", "Inventory / Assets": "المحافظ والأصول", "Team Performance": "أداء الفريق", "Admin & Settings": "الإدارة والإعدادات", "Borsa Be Basata": "البورصة ببساطة", "Aspire CRM": "نظام عملاء أسباير", "Aspire CRM · DEMO": "نظام عملاء أسباير · تجريبي", "Aspire Securities & Bonds CRM": "نظام إدارة عملاء أسباير للأوراق المالية والسندات", "Welcome to Borsa Be Basata CRM system": "أهلاً بك في نظام البورصة ببساطة لإدارة العملاء", "Email": "البريد الإلكتروني", "Password": "كلمة المرور", "Sign in": "تسجيل الدخول", "Sign out": "تسجيل الخروج", "Demo mode": "الوضع التجريبي", "Sample data, saved only in this browser. Pick a role:": "بيانات تجريبية محفوظة في هذا المتصفح فقط. اختر دوراً:", "Super Admin": "المدير العام", "Admin": "مدير", "Agent": "مندوب", "Coordinator": "المنسق", "Transaction Coordinator": "منسق المعاملات", "Dark mode": "الوضع الداكن", "Light mode": "الوضع الفاتح", "Unassigned": "غير مسند", "Unassigned / inactive": "غير مسند / غير نشط", "All agents": "كل المندوبين", "Assign selected to…": "إسناد المحدد إلى…", "All sources": "كل المصادر", "All statuses": "كل الحالات", "Choose…": "اختر…", "Close": "إغلاق", "Save": "حفظ", "Saved": "تم الحفظ", "New Lead": "عميل محتمل جديد", "Contacted": "تم التواصل", "Qualified": "مؤهل", "Proposal / Offer Submitted": "تم تقديم العرض", "Under Contract / Pending": "قيد التعاقد", "Compliance Review": "مراجعة الامتثال", "Closed Won": "صفقة ناجحة", "Closed Lost": "صفقة خاسرة", "Client": "عميل", "Marketer": "مسوق", "Survey": "استبيان", "New": "جديد", "Interested": "مهتم", "Not Interested": "غير مهتم", "Negotiating": "قيد التفاوض", "Signed": "تم التعاقد", "Active": "نشط", "Not Active": "غير نشط", "Inactive": "غير نشط", "Out": "خارج", "Data Mining": "التنقيب عن البيانات", "done": "تم", "late": "متأخر", "overdue": "متأخر", "entered": "تم الإدخال", "missing": "ناقص", "approved": "معتمد", "rejected": "مرفوض", "pending review": "قيد المراجعة", "Missing": "ناقص", "Pending review": "قيد المراجعة", "Approved": "معتمد", "Rejected": "مرفوض", "low": "منخفضة", "medium": "متوسطة", "high": "عالية", "Low": "منخفضة", "Medium": "متوسطة", "High": "عالية", "call": "مكالمة", "email": "بريد", "sms": "رسالة", "meeting": "اجتماع", "note": "ملاحظة", "status change": "تغيير الحالة", "Call": "مكالمة", "SMS / WhatsApp": "رسالة / واتساب", "Meeting": "اجتماع", "Note": "ملاحظة", "portfolio": "محفظة", "policy": "وثيقة", "listing": "عقار", "Portfolio": "محفظة", "Policy": "وثيقة", "Listing / Property": "عقار / إدراج", "active": "نشط", "inactive": "غير نشط", "System": "النظام", "Sun": "الأحد", "Mon": "الاثنين", "Tue": "الثلاثاء", "Wed": "الأربعاء", "Thu": "الخميس", "Fri": "الجمعة", "Sat": "السبت", "Change my password": "تغيير كلمة المرور", "New password (8+ characters)": "كلمة المرور الجديدة (8 أحرف على الأقل)", "Open in Leads & Contacts": "فتح في العملاء وجهات الاتصال", "Done": "تم", "Reschedule": "إعادة جدولة", "Follow-up done": "تمت المتابعة", "Reschedule follow-up": "إعادة جدولة المتابعة", "New date and time": "التاريخ والوقت الجديد", "Schedule follow-up": "جدولة متابعة", "+ Schedule follow-up": "+ جدولة متابعة", "Lead or client": "العميل", "Date and time": "التاريخ والوقت", "What to do": "المطلوب", "Follow-up call": "مكالمة متابعة", "Initial Outreach": "التواصل الأول", "Dismiss": "إخفاء", "Open calendar": "فتح التقويم", "Follow-up Calendar": "تقويم المتابعات", "Today": "اليوم", "Previous month": "الشهر السابق", "Next month": "الشهر التالي", "No follow-ups on this day.": "لا توجد متابعات في هذا اليوم.", "Leads": "العملاء المحتملون", "Signed clients": "العملاء المتعاقدون", "Follow-ups today": "متابعات اليوم", "Late follow-ups": "المتابعات المتأخرة", "all on time": "الكل في الموعد", "Agents summary": "ملخص المندوبين", "Follow-ups": "المتابعات", "Oldest late": "أقدم تأخير", "State": "الوضع", "Late": "متأخر", "On time": "في الموعد", "Total": "الإجمالي", "Nothing is late.": "لا يوجد تأخير.", "Nothing else scheduled today.": "لا شيء آخر مجدول اليوم.", "Total active deals": "إجمالي الصفقات المفتوحة", "open in the pipeline": "مفتوحة في مسار الصفقات", "Pipeline volume": "حجم الصفقات", "value of open deals": "قيمة الصفقات المفتوحة", "Closing this month": "إغلاق هذا الشهر", "Monthly revenue": "الإيراد الشهري", "Nothing pending.": "لا يوجد شيء معلق.", "Missing docs": "مستندات ناقصة", "Stale deal": "صفقة راكدة", "Show all leads": "عرض كل العملاء", "Delete selected": "حذف المحدد", "Delete": "حذف", "Name": "الاسم", "Phone": "الهاتف", "Source": "المصدر", "Status": "الحالة", "Lead status": "حالة العميل", "Assigned to": "مسند إلى", "Last contact": "آخر تواصل", "‹ Previous": "‹ السابق", "Next ›": "التالي ›", "Previous page": "الصفحة السابقة", "Next page": "الصفحة التالية", "+ Quick add lead": "+ إضافة عميل سريعة", "Import CSV / TXT / Excel": "استيراد CSV / TXT / Excel", "Export Excel": "تصدير Excel", "Notepad": "المفكرة", "Search name, phone, email, tag": "ابحث بالاسم أو الهاتف أو البريد أو الوسم", "Edit contact": "تعديل جهة الاتصال", "New lead": "عميل جديد", "First name": "الاسم الأول", "Last name": "اسم العائلة", "Type": "النوع", "Only an Admin can change the other details.": "المدير فقط يمكنه تغيير باقي البيانات.", "Lead source": "مصدر العميل", "Tags": "الوسوم", "Tick some leads first": "حدد بعض العملاء أولاً", "No new rows. Columns needed: first_name (or name), phone. Duplicated phones are skipped.": "لا توجد صفوف جديدة. الأعمدة المطلوبة: first_name (أو name) و phone. يتم تخطي الأرقام المكررة.", "Nothing to export": "لا يوجد ما يمكن تصديره", "Contact not found, or not assigned to you.": "جهة الاتصال غير موجودة أو غير مسندة إليك.", "Edit": "تعديل", "Edit name / type": "تعديل الاسم / النوع", "Edit name": "تعديل الاسم", "+ Deal": "+ صفقة", "+ Follow-up": "+ متابعة", "Deals": "الصفقات", "No deals yet.": "لا توجد صفقات بعد.", "Compliance documents": "مستندات الامتثال", "Open file": "فتح الملف", "Update": "تحديث", "No follow-ups.": "لا توجد متابعات.", "Properties / Policies / Portfolios": "العقارات / الوثائق / المحافظ", "None linked.": "لا يوجد.", "+ Add": "+ إضافة", "Notes & activity timeline": "الملاحظات وسجل النشاط", "What happened?": "ماذا حدث؟", "Add Comment": "إضافة تعليق", "Comment added": "تمت إضافة التعليق", "No activity yet.": "لا يوجد نشاط بعد.", "New follow-up": "متابعة جديدة", "Due": "الموعد", "Delete this contact with all deals and history?": "حذف جهة الاتصال مع كل الصفقات والسجل؟", "Deleted": "تم الحذف", "File link (https://…)": "رابط الملف (https://…)", "National ID copy": "صورة بطاقة الرقم القومي", "Account opening agreement": "عقد فتح الحساب", "KYC / investor profile": "نموذج اعرف عميلك / ملف المستثمر", "Risk disclosure acknowledgement": "إقرار الإفصاح عن المخاطر", "Unified investor code (MCDR)": "الكود الموحد للمستثمر (مصر للمقاصة)", "Add asset": "إضافة أصل", "Kind": "الفئة", "Value (EGP)": "القيمة (ج.م)", "Why was it lost?": "ما سبب الخسارة؟", "Deal": "صفقة", "New deal": "صفقة جديدة", "Title": "العنوان", "Contact": "جهة الاتصال", "Stage": "المرحلة", "Deal value / expected investment (EGP)": "قيمة الصفقة / الاستثمار المتوقع (ج.م)", "Commission rate %": "نسبة العمولة %", "Expected close": "تاريخ الإغلاق المتوقع", "Priority": "الأولوية", "Lost reason": "سبب الخسارة", "Compliance override reason (only if closing with unapproved documents)": "سبب تجاوز الامتثال (فقط عند الإغلاق بمستندات غير معتمدة)", "Board view": "عرض اللوحة", "List view": "عرض القائمة", "Value": "القيمة", "Est. commission": "العمولة المتوقعة", "stale": "راكدة", "Add assets from a contact's profile.": "أضف الأصول من صفحة جهة الاتصال.", "Saved for today": "تم حفظ برنت اليوم", "Saving again replaces it.": "الحفظ مرة أخرى يستبدله.", "Not entered yet": "لم يتم الإدخال بعد", "The print": "البرنت", "Today's print saved": "تم حفظ برنت اليوم", "Monthly totals": "الإجماليات الشهرية", "Days entered": "أيام الإدخال", "Month total": "إجمالي الشهر", "All": "الكل", "Daily records": "السجلات اليومية", "+ Add missed day": "+ إضافة يوم فائت", "Date": "التاريخ", "Print": "البرنت", "No records this month.": "لا توجد سجلات هذا الشهر.", "Add a record": "إضافة سجل", "That day already has a record. Use Edit.": "هذا اليوم له سجل بالفعل. استخدم تعديل.", "Last comment": "آخر تعليق", "Follow-up agent": "مندوب المتابعة", "Add comment": "إضافة تعليق", "No signed clients here yet.": "لا يوجد عملاء متعاقدون هنا بعد.", "No signed clients are assigned to you.": "لا يوجد عملاء متعاقدون مسندون إليك.", "Client deleted": "تم حذف العميل", "Follow-up agent saved": "تم حفظ مندوب المتابعة", "Status updated": "تم تحديث الحالة", "Moved to Signed Clients": "تم النقل إلى العملاء المتعاقدين", "Monthly print": "البرنت الشهري", "Comments added": "التعليقات المضافة", "Follow-ups done": "المتابعات المنجزة", "Clients signed": "العملاء المتعاقدون", "Late follow-ups (max)": "المتابعات المتأخرة (الحد الأقصى)", "No standards yet": "لم تحدد المعايير بعد", "Excellent": "ممتاز", "Good": "جيد", "Needs work": "يحتاج تحسين", "Not measured": "لا يقاس", "KPI standards (per agent, per month)": "معايير الأداء (لكل مندوب شهرياً)", "Leave a field empty to leave it out of the score.": "اترك الحقل فارغاً لاستبعاده من التقييم.", "Monthly print target": "هدف البرنت الشهري", "Comments per month": "التعليقات شهرياً", "Follow-ups done per month": "المتابعات المنجزة شهرياً", "Clients signed per month": "العملاء المتعاقدون شهرياً", "Most late follow-ups allowed": "أقصى متابعات متأخرة مسموحة", "Set KPI standards": "تحديد معايير الأداء", "Month print": "برنت الشهر", "Comments": "التعليقات", "Late now": "متأخر الآن", "KPI score": "تقييم الأداء", "Select an agent to see their leads, daily print, KPI and calendar.": "اختر مندوباً لعرض عملائه والبرنت اليومي والأداء والتقويم.", "‹ All agents": "‹ كل المندوبين", "not scored": "غير مقيم", "Lead": "العميل", "No leads assigned.": "لا يوجد عملاء مسندون.", "Day": "اليوم", "Total each month": "إجمالي كل شهر", "Month": "الشهر", "No follow-ups this month.": "لا توجد متابعات هذا الشهر.", "+ Team member": "+ عضو جديد", "Team": "الفريق", "Role": "الدور", "License": "الترخيص", "Reset password": "إعادة تعيين كلمة المرور", "Lead sources": "مصادر العملاء", "New source": "مصدر جديد", "Add": "إضافة", "Follow-up rules": "قواعد المتابعة", "\"Initial Outreach\" task due after (hours)": "موعد مهمة \"التواصل الأول\" بعد (ساعات)", "Flag a deal as stale after (days without activity)": "اعتبار الصفقة راكدة بعد (أيام بلا نشاط)", "Required documents for new deals (one per line)": "المستندات المطلوبة للصفقات الجديدة (واحد في كل سطر)", "Inventory / Assets screen": "شاشة المحافظ والأصول", "Shown": "ظاهرة", "Hidden": "مخفية", "Save rules": "حفظ القواعد", "Rules saved": "تم حفظ القواعد", "Reset demo data": "إعادة ضبط البيانات التجريبية", "New team member": "عضو فريق جديد", "Password (8+ characters)": "كلمة المرور (8 أحرف على الأقل)", "License number": "رقم الترخيص", "Edit team member": "تعديل عضو الفريق", "Passwords are not used in demo mode": "كلمات المرور غير مستخدمة في الوضع التجريبي", "Set a new password": "تعيين كلمة مرور جديدة", "Delete this account? Their leads become Unassigned.": "حذف هذا الحساب؟ سيصبح عملاؤه غير مسندين.", "This account is not active. Ask the Super Admin.": "هذا الحساب غير مفعل. راجع المدير العام.", "A lead with this phone already exists. Ask an Admin.": "يوجد عميل بهذا الرقم بالفعل. راجع المدير.", "A lead with this phone already exists": "يوجد عميل بهذا الرقم بالفعل", "Agents can only edit the lead name": "المندوب يمكنه تعديل اسم العميل فقط", "Agents cannot approve or reject documents": "لا يمكن للمندوب اعتماد أو رفض المستندات", "Approved documents are locked": "المستندات المعتمدة مقفلة", "Compliance gate: a new deal cannot start as Closed Won": "الامتثال: لا يمكن بدء صفقة جديدة كصفقة ناجحة", "Compliance gate: all required documents must be approved before Closed Won": "الامتثال: يجب اعتماد كل المستندات المطلوبة قبل إغلاق الصفقة بنجاح", "Email already used": "البريد الإلكتروني مستخدم بالفعل", "Enter a number, 0 or more": "أدخل رقماً، صفر أو أكثر", "Not allowed to add leads": "غير مسموح بإضافة عملاء", "Only admins can assign leads": "المديرون فقط يمكنهم إسناد العملاء", "Only admins can change lead routing": "المديرون فقط يمكنهم تغيير إسناد العميل", "Only admins can move a signed client back to leads": "المديرون فقط يمكنهم إعادة العميل المتعاقد إلى المحتملين", "Only admins can override the compliance gate": "المديرون فقط يمكنهم تجاوز الامتثال", "Only admins can change which documents are required": "المديرون فقط يمكنهم تغيير المستندات المطلوبة", "Only the Super Admin sets KPI standards": "المدير العام فقط يحدد معايير الأداء", "Super Admin only": "للمدير العام فقط", "Transaction Coordinators cannot edit deal terms": "لا يمكن لمنسق المعاملات تعديل شروط الصفقة", "Unknown or inactive account": "حساب غير معروف أو غير مفعل", "You can change the type only on leads you added": "يمكنك تغيير النوع للعملاء الذين أضفتهم فقط", "You cannot change your own role or status": "لا يمكنك تغيير دورك أو حالتك", "You cannot delete yourself": "لا يمكنك حذف حسابك", "Deal does not belong to this contact": "الصفقة لا تخص جهة الاتصال هذه", "Not allowed": "غير مسموح", "Not signed in": "لم يتم تسجيل الدخول", "Invalid role": "دور غير صالح", "Password needs 8+ characters": "كلمة المرور 8 أحرف على الأقل", "Unknown action": "إجراء غير معروف", "Invalid login credentials": "البريد الإلكتروني أو كلمة المرور غير صحيحة", "Failed to fetch": "تعذر الاتصال بالخادم", "New password should be different from the old password.": "يجب أن تختلف كلمة المرور الجديدة عن القديمة.", "Login Activity": "سجل الدخول", "Could not load the login history.": "تعذر تحميل سجل الدخول.", "Past month": "شهر سابق", "Now": "الآن", "Time today": "وقت اليوم", "Month time": "وقت الشهر", "Logins": "مرات الدخول", "Last seen": "آخر ظهور", "Online": "متصل", "Offline": "غير متصل", "Login history": "تاريخ الدخول", "Everyone": "الجميع", "Login": "الدخول", "Logout": "الخروج", "Duration": "المدة", "closed without signing out": "أغلق بدون تسجيل خروج", "No logins recorded this month.": "لا يوجد دخول مسجل هذا الشهر.", "Showing the latest 300. Export Excel to see them all.": "يعرض آخر 300 فقط. صدّر Excel لرؤية الكل.", "Under 1 min": "أقل من دقيقة"};
+  const AR = {"No Answer": "لا يرد", "Canceled": "ملغي", "Next follow-up (required)": "المتابعة القادمة (إلزامي)", "Tomorrow": "غداً", "In 3 days": "بعد 3 أيام", "Next week": "الأسبوع القادم", "Set the next follow-up first (a future date and time)": "حدد موعد المتابعة القادمة أولاً (تاريخ ووقت في المستقبل)", "Comment deleted": "تم حذف التعليق", "Delete this comment? Its text is erased, and the timeline shows that you deleted a comment.": "حذف هذا التعليق؟ سيمحى النص ويظهر في السجل أنك حذفت تعليقاً.", "You can delete your own comments only on the day you posted them": "يمكنك حذف تعليقاتك في نفس يوم كتابتها فقط", "Change photo": "تغيير الصورة", "My photo": "صورتي", "Choose a picture": "اختر صورة", "Remove photo": "إزالة الصورة", "Choose a picture file": "اختر ملف صورة", "Could not read this picture": "تعذرت قراءة الصورة", "Calculator": "الآلة الحاسبة", "Check the calculation": "راجع العملية الحسابية", "Hot": "ساخن", "Warm": "دافئ", "Cold": "بارد", "Temperature": "درجة الاهتمام", "All temperatures": "كل الدرجات", "No money available now": "لا يوجد مال متاح حالياً", "Prefers bank deposits": "يفضل ودائع البنك", "Thinks the stock market is risky": "يرى البورصة مخاطرة", "Already with another broker": "لديه حساب في شركة أخرى", "No time to follow the market": "لا يوجد وقت لمتابعة السوق", "Our services do not suit them": "خدماتنا لا تناسبه", "Other reason": "سبب آخر", "Why not interested?": "ما سبب عدم الاهتمام؟", "Reason": "السبب", "Note (optional)": "ملاحظة (اختياري)", "Why not interested": "أسباب عدم الاهتمام", "Why not interested:": "سبب عدم الاهتمام", "No reasons recorded yet.": "لا توجد أسباب مسجلة بعد.", "Top referrers": "أكثر من رشح عملاء", "Brought in": "رشح", "Brought in:": "رشح", "No referrals recorded yet.": "لا توجد ترشيحات بعد.", "Referred by": "رشحه", "Referred by:": "رشحه", "Another agent’s lead": "عميل مندوب آخر", "My Day": "يومي", "New leads to call": "عملاء جدد للاتصال", "Hot leads": "العملاء الساخنون", "No new leads waiting.": "لا يوجد عملاء جدد في الانتظار.", "Mark a lead as Hot to see it here.": "حدد العميل كساخن ليظهر هنا.", "Seminars": "الندوات", "+ New seminar": "+ ندوة جديدة", "New seminar": "ندوة جديدة", "Edit seminar": "تعديل الندوة", "Seminar name": "اسم الندوة", "Registered": "المسجلون", "Attended": "الحضور", "No seminars yet.": "لا توجد ندوات بعد.", "‹ All seminars": "‹ كل الندوات", "+ Register people": "+ تسجيل أشخاص", "Register people": "تسجيل أشخاص", "Search name or phone": "ابحث بالاسم أو الهاتف", "Remove": "إزالة", "Removed": "تمت الإزالة", "Nobody is registered yet.": "لا يوجد مسجلون بعد.", "Delete this seminar and its attendance list? The leads stay.": "حذف الندوة وقائمة الحضور؟ العملاء لن يحذفوا.", "Monthly Report": "التقرير الشهري", "Print / save as PDF": "طباعة / حفظ PDF", "New leads": "عملاء جدد", "Agents": "المندوبون", "New leads by source": "العملاء الجدد حسب المصدر", "Duplicates": "المكرر", "Press Keep on the record to keep. The others’ history moves to it, and they go to the Recycle Bin.": "اضغط احتفاظ على السجل المطلوب. ينتقل إليه سجل الباقين ويذهبون إلى سلة المحذوفات.", "Same phone": "نفس الهاتف", "Same email": "نفس البريد", "Same name": "نفس الاسم", "Keep": "احتفاظ", "No duplicates found.": "لا يوجد مكرر.", "Merged": "تم الدمج", "Campaigns": "الحملات", "Where leads come from, and how many sign": "مصادر العملاء وعدد المتعاقدين", "All time": "كل الفترات", "Leads added": "العملاء المضافون", "Contacted": "تم التواصل", "Signed rate": "نسبة التعاقد", "No source": "بدون مصدر", "No leads in this period.": "لا يوجد عملاء في هذه الفترة.", "Backup": "نسخة احتياطية", "Download backup": "تحميل نسخة احتياطية", "Backup downloaded": "تم تحميل النسخة الاحتياطية", "Download leads, comments, deals and follow-ups as one Excel file. Do this every week and keep it somewhere safe.": "حمّل العملاء والتعليقات والصفقات والمتابعات في ملف Excel واحد. افعل ذلك أسبوعياً واحفظه في مكان آمن.", "Recycle Bin": "سلة المحذوفات", "Deleted leads can be restored for 30 days.": "يمكن استرجاع العملاء المحذوفين خلال 30 يوماً.", "The Recycle Bin is empty.": "سلة المحذوفات فارغة.", "Restore": "استرجاع", "Delete forever": "حذف نهائي", "Deleted": "تم الحذف", "By": "بواسطة", "Lead restored": "تم استرجاع العميل", "Deleted forever": "تم الحذف نهائياً", "Delete this lead forever? This cannot be undone.": "حذف هذا العميل نهائياً؟ لا يمكن التراجع.", "Moved to Recycle Bin": "تم النقل إلى سلة المحذوفات", "Move this contact to the Recycle Bin? You can restore it for 30 days.": "نقل جهة الاتصال إلى سلة المحذوفات؟ يمكنك استرجاعها خلال 30 يوماً.", "Sign-up form & QR code": "نموذج التسجيل ورمز QR", "Turn the form on": "تشغيل النموذج", "Turn the form off": "إيقاف النموذج", "Form is open": "النموذج مفتوح", "Form is closed": "النموذج مغلق", "People type their name and mobile number, and appear in Leads as Unassigned.": "يكتب الزائر اسمه ورقم موبايله فيظهر في العملاء كغير مسند.", "The form works on the live site only.": "النموذج يعمل على الموقع الفعلي فقط.", "Where will you share it?": "أين ستنشره؟", "Link": "الرابط", "Copy link": "نسخ الرابط", "Link copied": "تم نسخ الرابط", "Show QR code": "عرض رمز QR", "Download QR code": "تحميل رمز QR", "Could not load the QR code tool": "تعذر تحميل أداة رمز QR", "WhatsApp messages": "رسائل واتساب", "Use {name} for the lead's first name and {agent} for the sender. Leave a row empty to remove it.": "اكتب {name} لاسم العميل و {agent} لاسم المرسل. اترك الصف فارغاً لحذفه.", "Message name": "اسم الرسالة", "Message text": "نص الرسالة", "Save messages": "حفظ الرسائل", "Messages saved": "تم حفظ الرسائل", "Empty chat": "محادثة فارغة", "Welcome": "ترحيب", "Free technical analysis": "التحليل الفني المجاني", "Seminar invitation": "دعوة للندوة", "Next follow-up": "المتابعة القادمة", "When should this lead be contacted again? Close to skip.": "متى يجب التواصل مع العميل مرة أخرى؟ اضغط إغلاق للتخطي.", "No recent contact": "بدون تواصل مؤخراً", "Show a lead as not contacted after (days)": "اعتبار العميل بدون تواصل بعد (أيام)", "Deal Pipeline & compliance documents": "مسار الصفقات ومستندات الامتثال", "Edit comment": "تعديل التعليق", "Comment": "التعليق", "edited": "معدل", "Write the comment first": "اكتب التعليق أولاً", "You can edit your own comments only on the day you posted them": "يمكنك تعديل تعليقاتك في نفس يوم كتابتها فقط", "Contacted via WhatsApp": "تم التواصل عبر واتساب", "Loading": "جار التحميل", "Send via WhatsApp": "إرسال عبر واتساب", "Phone:": "الهاتف", "Email:": "البريد", "Last contact:": "آخر تواصل", "Dashboard": "لوحة التحكم", "Leads & Contacts": "العملاء المحتملون وجهات الاتصال", "Deal Pipeline": "مسار الصفقات", "Calendar": "التقويم", "Daily Print": "البرنت اليومي", "Signed Clients": "العملاء المتعاقدون", "Inventory / Assets": "المحافظ والأصول", "Team Performance": "أداء الفريق", "Admin & Settings": "الإدارة والإعدادات", "Borsa Be Basata": "البورصة ببساطة", "Aspire CRM": "نظام عملاء أسباير", "Aspire CRM · DEMO": "نظام عملاء أسباير · تجريبي", "Aspire Securities & Bonds CRM": "نظام إدارة عملاء أسباير للأوراق المالية والسندات", "Welcome to Borsa Be Basata CRM system": "أهلاً بك في نظام البورصة ببساطة لإدارة العملاء", "Email": "البريد الإلكتروني", "Password": "كلمة المرور", "Sign in": "تسجيل الدخول", "Sign out": "تسجيل الخروج", "Demo mode": "الوضع التجريبي", "Sample data, saved only in this browser. Pick a role:": "بيانات تجريبية محفوظة في هذا المتصفح فقط. اختر دوراً:", "Super Admin": "المدير العام", "Admin": "مدير", "Agent": "مندوب", "Coordinator": "المنسق", "Transaction Coordinator": "منسق المعاملات", "Dark mode": "الوضع الداكن", "Light mode": "الوضع الفاتح", "Unassigned": "غير مسند", "Unassigned / inactive": "غير مسند / غير نشط", "All agents": "كل المندوبين", "Assign selected to…": "إسناد المحدد إلى…", "All sources": "كل المصادر", "All statuses": "كل الحالات", "Choose…": "اختر…", "Close": "إغلاق", "Save": "حفظ", "Saved": "تم الحفظ", "New Lead": "عميل محتمل جديد", "Contacted": "تم التواصل", "Qualified": "مؤهل", "Proposal / Offer Submitted": "تم تقديم العرض", "Under Contract / Pending": "قيد التعاقد", "Compliance Review": "مراجعة الامتثال", "Closed Won": "صفقة ناجحة", "Closed Lost": "صفقة خاسرة", "Client": "عميل", "Marketer": "مسوق", "Survey": "استبيان", "New": "جديد", "Interested": "مهتم", "Not Interested": "غير مهتم", "Negotiating": "قيد التفاوض", "Signed": "تم التعاقد", "Active": "نشط", "Not Active": "غير نشط", "Inactive": "غير نشط", "Out": "خارج", "Data Mining": "التنقيب عن البيانات", "done": "تم", "late": "متأخر", "overdue": "متأخر", "entered": "تم الإدخال", "missing": "ناقص", "approved": "معتمد", "rejected": "مرفوض", "pending review": "قيد المراجعة", "Missing": "ناقص", "Pending review": "قيد المراجعة", "Approved": "معتمد", "Rejected": "مرفوض", "low": "منخفضة", "medium": "متوسطة", "high": "عالية", "Low": "منخفضة", "Medium": "متوسطة", "High": "عالية", "call": "مكالمة", "email": "بريد", "sms": "رسالة", "meeting": "اجتماع", "note": "ملاحظة", "status change": "تغيير الحالة", "Call": "مكالمة", "SMS / WhatsApp": "رسالة / واتساب", "Meeting": "اجتماع", "Note": "ملاحظة", "portfolio": "محفظة", "policy": "وثيقة", "listing": "عقار", "Portfolio": "محفظة", "Policy": "وثيقة", "Listing / Property": "عقار / إدراج", "active": "نشط", "inactive": "غير نشط", "System": "النظام", "Sun": "الأحد", "Mon": "الاثنين", "Tue": "الثلاثاء", "Wed": "الأربعاء", "Thu": "الخميس", "Fri": "الجمعة", "Sat": "السبت", "Change my password": "تغيير كلمة المرور", "New password (8+ characters)": "كلمة المرور الجديدة (8 أحرف على الأقل)", "Open in Leads & Contacts": "فتح في العملاء وجهات الاتصال", "Done": "تم", "Reschedule": "إعادة جدولة", "Follow-up done": "تمت المتابعة", "Reschedule follow-up": "إعادة جدولة المتابعة", "New date and time": "التاريخ والوقت الجديد", "Schedule follow-up": "جدولة متابعة", "+ Schedule follow-up": "+ جدولة متابعة", "Lead or client": "العميل", "Date and time": "التاريخ والوقت", "What to do": "المطلوب", "Follow-up call": "مكالمة متابعة", "Initial Outreach": "التواصل الأول", "Dismiss": "إخفاء", "Open calendar": "فتح التقويم", "Follow-up Calendar": "تقويم المتابعات", "Today": "اليوم", "Previous month": "الشهر السابق", "Next month": "الشهر التالي", "No follow-ups on this day.": "لا توجد متابعات في هذا اليوم.", "Leads": "العملاء المحتملون", "Signed clients": "العملاء المتعاقدون", "Follow-ups today": "متابعات اليوم", "Late follow-ups": "المتابعات المتأخرة", "all on time": "الكل في الموعد", "Agents summary": "ملخص المندوبين", "Follow-ups": "المتابعات", "Oldest late": "أقدم تأخير", "State": "الوضع", "Late": "متأخر", "On time": "في الموعد", "Total": "الإجمالي", "Nothing is late.": "لا يوجد تأخير.", "Nothing else scheduled today.": "لا شيء آخر مجدول اليوم.", "Total active deals": "إجمالي الصفقات المفتوحة", "open in the pipeline": "مفتوحة في مسار الصفقات", "Pipeline volume": "حجم الصفقات", "value of open deals": "قيمة الصفقات المفتوحة", "Closing this month": "إغلاق هذا الشهر", "Monthly revenue": "الإيراد الشهري", "Nothing pending.": "لا يوجد شيء معلق.", "Missing docs": "مستندات ناقصة", "Stale deal": "صفقة راكدة", "Show all leads": "عرض كل العملاء", "Delete selected": "حذف المحدد", "Delete": "حذف", "Name": "الاسم", "Phone": "الهاتف", "Source": "المصدر", "Status": "الحالة", "Lead status": "حالة العميل", "Assigned to": "مسند إلى", "Last contact": "آخر تواصل", "‹ Previous": "‹ السابق", "Next ›": "التالي ›", "Previous page": "الصفحة السابقة", "Next page": "الصفحة التالية", "+ Quick add lead": "+ إضافة عميل سريعة", "Import CSV / TXT / Excel": "استيراد CSV / TXT / Excel", "Export Excel": "تصدير Excel", "Notepad": "المفكرة", "Search name, phone, email, tag": "ابحث بالاسم أو الهاتف أو البريد أو الوسم", "Edit contact": "تعديل جهة الاتصال", "New lead": "عميل جديد", "First name": "الاسم الأول", "Last name": "اسم العائلة", "Type": "النوع", "Only an Admin can change the other details.": "المدير فقط يمكنه تغيير باقي البيانات.", "Lead source": "مصدر العميل", "Tags": "الوسوم", "Tick some leads first": "حدد بعض العملاء أولاً", "No new rows. Columns needed: first_name (or name), phone. Duplicated phones are skipped.": "لا توجد صفوف جديدة. الأعمدة المطلوبة: first_name (أو name) و phone. يتم تخطي الأرقام المكررة.", "Nothing to export": "لا يوجد ما يمكن تصديره", "Contact not found, or not assigned to you.": "جهة الاتصال غير موجودة أو غير مسندة إليك.", "Edit": "تعديل", "Edit name / type": "تعديل الاسم / النوع", "Edit name": "تعديل الاسم", "+ Deal": "+ صفقة", "+ Follow-up": "+ متابعة", "Deals": "الصفقات", "No deals yet.": "لا توجد صفقات بعد.", "Compliance documents": "مستندات الامتثال", "Open file": "فتح الملف", "Update": "تحديث", "No follow-ups.": "لا توجد متابعات.", "Properties / Policies / Portfolios": "العقارات / الوثائق / المحافظ", "None linked.": "لا يوجد.", "+ Add": "+ إضافة", "Notes & activity timeline": "الملاحظات وسجل النشاط", "What happened?": "ماذا حدث؟", "Add Comment": "إضافة تعليق", "Comment added": "تمت إضافة التعليق", "No activity yet.": "لا يوجد نشاط بعد.", "New follow-up": "متابعة جديدة", "Due": "الموعد", "Delete this contact with all deals and history?": "حذف جهة الاتصال مع كل الصفقات والسجل؟", "Deleted": "تم الحذف", "File link (https://…)": "رابط الملف (https://…)", "National ID copy": "صورة بطاقة الرقم القومي", "Account opening agreement": "عقد فتح الحساب", "KYC / investor profile": "نموذج اعرف عميلك / ملف المستثمر", "Risk disclosure acknowledgement": "إقرار الإفصاح عن المخاطر", "Unified investor code (MCDR)": "الكود الموحد للمستثمر (مصر للمقاصة)", "Add asset": "إضافة أصل", "Kind": "الفئة", "Value (EGP)": "القيمة (ج.م)", "Why was it lost?": "ما سبب الخسارة؟", "Deal": "صفقة", "New deal": "صفقة جديدة", "Title": "العنوان", "Contact": "جهة الاتصال", "Stage": "المرحلة", "Deal value / expected investment (EGP)": "قيمة الصفقة / الاستثمار المتوقع (ج.م)", "Commission rate %": "نسبة العمولة %", "Expected close": "تاريخ الإغلاق المتوقع", "Priority": "الأولوية", "Lost reason": "سبب الخسارة", "Compliance override reason (only if closing with unapproved documents)": "سبب تجاوز الامتثال (فقط عند الإغلاق بمستندات غير معتمدة)", "Board view": "عرض اللوحة", "List view": "عرض القائمة", "Value": "القيمة", "Est. commission": "العمولة المتوقعة", "stale": "راكدة", "Add assets from a contact's profile.": "أضف الأصول من صفحة جهة الاتصال.", "Saved for today": "تم حفظ برنت اليوم", "Saving again replaces it.": "الحفظ مرة أخرى يستبدله.", "Not entered yet": "لم يتم الإدخال بعد", "The print": "البرنت", "Today's print saved": "تم حفظ برنت اليوم", "Monthly totals": "الإجماليات الشهرية", "Days entered": "أيام الإدخال", "Month total": "إجمالي الشهر", "All": "الكل", "Daily records": "السجلات اليومية", "+ Add missed day": "+ إضافة يوم فائت", "Date": "التاريخ", "Print": "البرنت", "No records this month.": "لا توجد سجلات هذا الشهر.", "Add a record": "إضافة سجل", "That day already has a record. Use Edit.": "هذا اليوم له سجل بالفعل. استخدم تعديل.", "Last comment": "آخر تعليق", "Follow-up agent": "مندوب المتابعة", "Add comment": "إضافة تعليق", "No signed clients here yet.": "لا يوجد عملاء متعاقدون هنا بعد.", "No signed clients are assigned to you.": "لا يوجد عملاء متعاقدون مسندون إليك.", "Client deleted": "تم حذف العميل", "Follow-up agent saved": "تم حفظ مندوب المتابعة", "Status updated": "تم تحديث الحالة", "Moved to Signed Clients": "تم النقل إلى العملاء المتعاقدين", "Monthly print": "البرنت الشهري", "Comments added": "التعليقات المضافة", "Follow-ups done": "المتابعات المنجزة", "Clients signed": "العملاء المتعاقدون", "Late follow-ups (max)": "المتابعات المتأخرة (الحد الأقصى)", "No standards yet": "لم تحدد المعايير بعد", "Excellent": "ممتاز", "Good": "جيد", "Needs work": "يحتاج تحسين", "Not measured": "لا يقاس", "KPI standards (per agent, per month)": "معايير الأداء (لكل مندوب شهرياً)", "Leave a field empty to leave it out of the score.": "اترك الحقل فارغاً لاستبعاده من التقييم.", "Monthly print target": "هدف البرنت الشهري", "Comments per month": "التعليقات شهرياً", "Follow-ups done per month": "المتابعات المنجزة شهرياً", "Clients signed per month": "العملاء المتعاقدون شهرياً", "Most late follow-ups allowed": "أقصى متابعات متأخرة مسموحة", "Set KPI standards": "تحديد معايير الأداء", "Month print": "برنت الشهر", "Comments": "التعليقات", "Late now": "متأخر الآن", "KPI score": "تقييم الأداء", "Select an agent to see their leads, daily print, KPI and calendar.": "اختر مندوباً لعرض عملائه والبرنت اليومي والأداء والتقويم.", "‹ All agents": "‹ كل المندوبين", "not scored": "غير مقيم", "Lead": "العميل", "No leads assigned.": "لا يوجد عملاء مسندون.", "Day": "اليوم", "Total each month": "إجمالي كل شهر", "Month": "الشهر", "No follow-ups this month.": "لا توجد متابعات هذا الشهر.", "+ Team member": "+ عضو جديد", "Team": "الفريق", "Role": "الدور", "License": "الترخيص", "Reset password": "إعادة تعيين كلمة المرور", "Lead sources": "مصادر العملاء", "New source": "مصدر جديد", "Add": "إضافة", "Follow-up rules": "قواعد المتابعة", "\"Initial Outreach\" task due after (hours)": "موعد مهمة \"التواصل الأول\" بعد (ساعات)", "Flag a deal as stale after (days without activity)": "اعتبار الصفقة راكدة بعد (أيام بلا نشاط)", "Required documents for new deals (one per line)": "المستندات المطلوبة للصفقات الجديدة (واحد في كل سطر)", "Inventory / Assets screen": "شاشة المحافظ والأصول", "Shown": "ظاهرة", "Hidden": "مخفية", "Save rules": "حفظ القواعد", "Rules saved": "تم حفظ القواعد", "Reset demo data": "إعادة ضبط البيانات التجريبية", "New team member": "عضو فريق جديد", "Password (8+ characters)": "كلمة المرور (8 أحرف على الأقل)", "License number": "رقم الترخيص", "Edit team member": "تعديل عضو الفريق", "Passwords are not used in demo mode": "كلمات المرور غير مستخدمة في الوضع التجريبي", "Set a new password": "تعيين كلمة مرور جديدة", "Delete this account? Their leads become Unassigned.": "حذف هذا الحساب؟ سيصبح عملاؤه غير مسندين.", "This account is not active. Ask the Super Admin.": "هذا الحساب غير مفعل. راجع المدير العام.", "A lead with this phone already exists. Ask an Admin.": "يوجد عميل بهذا الرقم بالفعل. راجع المدير.", "A lead with this phone already exists": "يوجد عميل بهذا الرقم بالفعل", "Agents can only edit the lead name": "المندوب يمكنه تعديل اسم العميل فقط", "Agents cannot approve or reject documents": "لا يمكن للمندوب اعتماد أو رفض المستندات", "Approved documents are locked": "المستندات المعتمدة مقفلة", "Compliance gate: a new deal cannot start as Closed Won": "الامتثال: لا يمكن بدء صفقة جديدة كصفقة ناجحة", "Compliance gate: all required documents must be approved before Closed Won": "الامتثال: يجب اعتماد كل المستندات المطلوبة قبل إغلاق الصفقة بنجاح", "Email already used": "البريد الإلكتروني مستخدم بالفعل", "Enter a number, 0 or more": "أدخل رقماً، صفر أو أكثر", "Not allowed to add leads": "غير مسموح بإضافة عملاء", "Only admins can assign leads": "المديرون فقط يمكنهم إسناد العملاء", "Only admins can change lead routing": "المديرون فقط يمكنهم تغيير إسناد العميل", "Only admins can move a signed client back to leads": "المديرون فقط يمكنهم إعادة العميل المتعاقد إلى المحتملين", "Only admins can override the compliance gate": "المديرون فقط يمكنهم تجاوز الامتثال", "Only admins can change which documents are required": "المديرون فقط يمكنهم تغيير المستندات المطلوبة", "Only the Super Admin sets KPI standards": "المدير العام فقط يحدد معايير الأداء", "Super Admin only": "للمدير العام فقط", "Transaction Coordinators cannot edit deal terms": "لا يمكن لمنسق المعاملات تعديل شروط الصفقة", "Unknown or inactive account": "حساب غير معروف أو غير مفعل", "You can change the type only on leads you added": "يمكنك تغيير النوع للعملاء الذين أضفتهم فقط", "You cannot change your own role or status": "لا يمكنك تغيير دورك أو حالتك", "You cannot delete yourself": "لا يمكنك حذف حسابك", "Deal does not belong to this contact": "الصفقة لا تخص جهة الاتصال هذه", "Not allowed": "غير مسموح", "Not signed in": "لم يتم تسجيل الدخول", "Invalid role": "دور غير صالح", "Password needs 8+ characters": "كلمة المرور 8 أحرف على الأقل", "Unknown action": "إجراء غير معروف", "Invalid login credentials": "البريد الإلكتروني أو كلمة المرور غير صحيحة", "Failed to fetch": "تعذر الاتصال بالخادم", "New password should be different from the old password.": "يجب أن تختلف كلمة المرور الجديدة عن القديمة.", "Login Activity": "سجل الدخول", "Could not load the login history.": "تعذر تحميل سجل الدخول.", "Past month": "شهر سابق", "Now": "الآن", "Time today": "وقت اليوم", "Month time": "وقت الشهر", "Logins": "مرات الدخول", "Last seen": "آخر ظهور", "Online": "متصل", "Offline": "غير متصل", "Login history": "تاريخ الدخول", "Everyone": "الجميع", "Login": "الدخول", "Logout": "الخروج", "Duration": "المدة", "closed without signing out": "أغلق بدون تسجيل خروج", "No logins recorded this month.": "لا يوجد دخول مسجل هذا الشهر.", "Showing the latest 300. Export Excel to see them all.": "يعرض آخر 300 فقط. صدّر Excel لرؤية الكل.", "Under 1 min": "أقل من دقيقة"};
   const load = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
   const keep = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private window */ } };
   let lang = load('bbb-lang') === 'ar' ? 'ar' : 'en', theme = load('bbb-theme') === 'dark' ? 'dark' : 'light';
   const loc = () => (lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB');
   const RULES = [
+    [/^Deleted on (.+)$/, (x) => `حذف في ${x}`],
+    [/^Merge (\d+) record\(s\) into (.+)\? Check they are the same person\.$/, (n, x) => `دمج ${n} سجل في ${x}؟ تأكد أنهم نفس الشخص.`],
     [/^Contacted via WhatsApp: (.+)$/, (x) => `تم التواصل عبر واتساب: ${tr(x)}`],
     [/^(\d+)\+ days without contact$/, (n) => `بدون تواصل منذ ${n}+ يوم`],
     [/^no contact for (\d+)\+ days$/, (n) => `بدون تواصل منذ ${n}+ يوم`],
@@ -185,7 +192,7 @@
     const link = (label, text, preview) => `<a class="wa-pick" data-wa="${esc(c.id)}" data-tpl="${esc(text ? label : '')}" href="https://wa.me/${waNumber(c.phone)}${text ? '?text=' + encodeURIComponent(text) : ''}" target="_blank" rel="noopener"><b>${esc(label)}</b>${preview ? `<span class="muted" data-raw dir="auto">${esc(preview)}</span>` : ''}</a>`;
     const d = $('#drawer'); d.hidden = false;
     d.innerHTML = `<div class="head"><h2>Send via WhatsApp</h2><button type="button" data-x>Close</button></div><p class="muted" data-raw>${esc(fullName(c))} · ${esc(c.phone)}</p>
-      ${templates().map((t) => link(t.name, fill(t.text, c), fill(t.text, c))).join('')}${link('Empty chat', '', '')}`;
+      ${needsFollowUp(c) ? followUpField() : ''}${templates().map((t) => link(t.name, fill(t.text, c), fill(t.text, c))).join('')}${link('Empty chat', '', '')}`;
     $('[data-x]', d).onclick = () => (d.hidden = true);
   }
   document.addEventListener('click', (e) => {
@@ -198,26 +205,46 @@
     const link = e.target.closest('a[data-wa]');
     if (!link || (e.type === 'auxclick' && e.button !== 1)) return;
     const id = link.dataset.wa, key = me.id + id, tpl = link.dataset.tpl;
+    const c = byId('contacts', id), field = $('#drawer input[name="due_at"]');
+    let due = null;
+    if (field) {
+      try { due = futureTime(field.value); } catch (err) { e.preventDefault(); field.focus(); return toast(err.message, true); }
+    }
     $('#drawer').hidden = true;
     if (Date.now() - (noted.get(key) || 0) < 60000) return;
     noted.set(key, Date.now());
     // Not through act(): that would clear the search box.
     try {
+      if (due) await saveFollowUp(c, due);
       await S.insert('activities', { contact_id: id, user_id: me.id, type: 'sms', summary: 'Contacted via WhatsApp' + (tpl ? ': ' + tpl : '') });
       await refresh();
       toast('Comment added');
-      askFollowUp(id);
     } catch (err) { noted.delete(key); toast(err.message, true); }
   }
-  // After a comment: when should we come back to this lead? Close skips it.
-  function askFollowUp(id) {
-    const c = byId('contacts', id);
-    if (!c || me.role === 'tc' || c.lead_status === 'signed') return;
-    if (D.tasks.some((t) => t.contact_id === id && !t.done && new Date(t.due_at) > new Date())) return;
-    const next = new Date(); next.setDate(next.getDate() + 1);
-    form('Next follow-up', `<p class="muted">When should this lead be contacted again? Close to skip.</p><p data-raw><b>${esc(fullName(c))}</b></p>
-      <label>Date and time<input name="due_at" type="datetime-local" required value="${ymd(next)}T10:00"></label><label>What to do<input name="title" required value="Follow-up call"></label>`,
-      (v) => S.insert('tasks', { contact_id: id, title: v.title, due_at: new Date(v.due_at).toISOString(), assigned_agent_id: c.assigned_agent_id, done: false }));
+  // Every comment on an open lead comes with the date of the next follow-up.
+  const isComment = (a) => a.type !== 'status_change' && !a.deleted_at;
+  const needsFollowUp = (c) => !['signed', 'not_interested'].includes(c.lead_status);
+  const followUpField = () => `<div class="followup"><label>Next follow-up (required)<input name="due_at" type="datetime-local" required></label>
+    <div class="row">${[[1, 'Tomorrow'], [3, 'In 3 days'], [7, 'Next week']].map(([n, l]) => `<button type="button" class="small" data-soon="${n}">${l}</button>`).join('')}</div></div>`;
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-soon]');
+    if (!b) return;
+    const next = new Date(); next.setDate(next.getDate() + +b.dataset.soon);
+    $('input[name="due_at"]', b.closest('.followup')).value = `${ymd(next)}T10:00`;
+  });
+  function futureTime(value) {
+    const t = new Date(value);
+    if (!value || !(t > new Date())) throw new Error('Set the next follow-up first (a future date and time)');
+    return t.toISOString();
+  }
+  // One upcoming follow-up per lead: the ones that were due are done, a later one is moved to the new date.
+  async function saveFollowUp(c, due_at) {
+    const end = new Date(); end.setHours(23, 59, 59, 999);
+    const open = D.tasks.filter((t) => t.contact_id === c.id && !t.done).sort(byDue);
+    const later = open.find((t) => new Date(t.due_at) > end);
+    if (later) await S.update('tasks', later.id, { due_at });
+    else await S.insert('tasks', { contact_id: c.id, title: 'Follow-up call', due_at, assigned_agent_id: c.assigned_agent_id, done: false });
+    for (const t of open) if (new Date(t.due_at) <= end) await S.update('tasks', t.id, { done: true });
   }
   document.addEventListener('click', noteWhatsApp);
   document.addEventListener('auxclick', noteWhatsApp);
@@ -262,6 +289,7 @@
   }
 
   function loginScreen() {
+    if (calc) { calc.remove(); calc = null; }
     lastBeat = 0;
     focus = null; pageNo = 0;
     shownPage = null;
@@ -279,8 +307,8 @@
   }
 
   function route() { const [page, id] = location.hash.slice(1).split('/'); return { page: page || 'dashboard', id }; }
-  const avatar = (name) => `<span class="avatar" aria-hidden="true">${esc(String(name || '?').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase())}</span>`;
-  const ICONS = { campaigns: 'M3 11v3l12 5V6L3 11zM15 9a3 3 0 0 1 0 7M6 15v5h3v-4', activity: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2', team: 'M4 20h16M6 16l4-5 3 3 5-8M18 6h-4M18 6v4', dashboard: 'M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z', contacts: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c0-4 3-7 7-7s7 3 7 7M17 4a4 4 0 0 1 0 7M18 14c3 1 4 4 4 7',
+  const avatar = (name, photo) => photo ? `<img class="avatar" src="${esc(photo)}" alt="">` : `<span class="avatar" aria-hidden="true">${esc(String(name || '?').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase())}</span>`;
+  const ICONS = { today: 'M12 3v2M12 19v2M3 12h2M19 12h2M6 6l1 1M17 17l1 1M18 6l-1 1M7 17l-1 1M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', seminars: 'M3 4h18v11H3zM12 15v5M8 20h8', report: 'M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h5', duplicates: 'M8 8h12v12H8zM4 16V4h12', campaigns: 'M3 11v3l12 5V6L3 11zM15 9a3 3 0 0 1 0 7M6 15v5h3v-4', activity: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2', team: 'M4 20h16M6 16l4-5 3 3 5-8M18 6h-4M18 6v4', dashboard: 'M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z', contacts: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c0-4 3-7 7-7s7 3 7 7M17 4a4 4 0 0 1 0 7M18 14c3 1 4 4 4 7',
     calendar: 'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4', pipeline: 'M3 4h5v16H3zM10 4h5v11h-5zM17 4h4v7h-4z', print: 'M4 20V10M10 20V4M16 20v-7M22 20H2', clients: 'M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6zM8 12l3 3 5-6',
     inventory: 'M3 8h18v12H3zM8 8V5h8v3', admin: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4' };
   const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[k]}"/></svg>`;
@@ -306,16 +334,16 @@
   function render() {
     const { page, id } = route();
     const section = page !== 'contact' ? page : byId('contacts', id)?.lead_status === 'signed' && me.role !== 'tc' ? 'clients' : 'contacts';
-    const links = [['dashboard', 'Dashboard'], ['contacts', 'Leads & Contacts'], ...(usePipeline() ? [['pipeline', 'Deal Pipeline']] : []), ...(me.role !== 'tc' ? [['calendar', 'Calendar']] : []), ...(me.role !== 'tc' ? [['print', 'Daily Print']] : []), ...(me.role !== 'tc' ? [['clients', 'Signed Clients']] : []),
-      ...(settings().assets_enabled ? [['inventory', 'Inventory / Assets']] : []), ...(isMgr() ? [['team', 'Team Performance'], ['campaigns', 'Campaigns'], ['admin', 'Admin & Settings']] : []), ...(isSuper() ? [['activity', 'Login Activity']] : [])];
+    const links = [['dashboard', 'Dashboard'], ...(me.role !== 'tc' ? [['today', 'My Day']] : []), ['contacts', 'Leads & Contacts'], ...(usePipeline() ? [['pipeline', 'Deal Pipeline']] : []), ...(me.role !== 'tc' ? [['calendar', 'Calendar']] : []), ...(me.role !== 'tc' ? [['print', 'Daily Print']] : []), ...(me.role !== 'tc' ? [['clients', 'Signed Clients']] : []),
+      ...(settings().assets_enabled ? [['inventory', 'Inventory / Assets']] : []), ...(me.role !== 'tc' ? [['seminars', 'Seminars']] : []), ...(isMgr() ? [['team', 'Team Performance'], ['campaigns', 'Campaigns'], ['report', 'Monthly Report'], ['duplicates', 'Duplicates'], ['admin', 'Admin & Settings']] : []), ...(isSuper() ? [['activity', 'Login Activity']] : [])];
     $('#app').innerHTML = `<div class="shell"><nav><a class="brand" href="#dashboard"><img src="${LOGO_MARK}" width="44" height="44" alt=""><div>Borsa Be Basata<small>Aspire CRM${S.demo ? ' · DEMO' : ''}</small></div></a>
       ${links.map(([k, l]) => `<a href="#${k}" class="${section === k ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'calendar' && myDue().length ? `<em>${myDue().length}</em>` : ''}</a>`).join('')}
-      <div class="me"><div class="who">${avatar(me.name)}<div>${esc(me.name)}<small>${ROLES[me.role]}</small></div></div><button class="small" id="pw" ${S.demo ? 'hidden' : ''}>Password</button> <button class="small" id="out">Sign out</button>${prefButtons()}</div></nav><main></main></div>`;
+      <div class="me"><button type="button" class="small calc-open" data-calc>Calculator</button><div class="who"><button type="button" class="photo-btn" id="photo" title="Change photo" aria-label="Change photo">${avatar(me.name, me.photo)}</button><div>${esc(me.name)}<small>${ROLES[me.role]}</small></div></div><button class="small" id="pw" ${S.demo ? 'hidden' : ''}>Password</button> <button class="small" id="out">Sign out</button>${prefButtons()}</div></nav><main></main></div>`;
     const leadsLink = document.querySelector('nav a[href="#contacts"]');
     leadsLink.onclick = () => { if (focus) { focus = null; if (location.hash === '#contacts') render(); } };
     $('#out').onclick = async () => { await S.logout(); $('#toast').hidden = true; loginScreen(); };
     $('#pw').onclick = () => form('Change my password', '<label>New password (8+ characters)<input name="p" type="password" minlength="8" required></label>', (v) => S.changePassword(v.p));
-    const views = { campaigns, activity, team, calendar, clients: signedClients, print: dailyPrint, dashboard, contacts, contact: profile, pipeline, inventory, admin };
+    const views = { today: myDay, seminars, report, duplicates, campaigns, activity, team, calendar, clients: signedClients, print: dailyPrint, dashboard, contacts, contact: profile, pipeline, inventory, admin };
     const fresh = shownPage !== location.hash;
     shownPage = location.hash;
     if (fresh) $('main').classList.add('enter');
@@ -464,7 +492,7 @@
         ${kpi('Late follow-ups', late.length, late.length ? `oldest ${day(late[0].due_at)}` : 'all on time', late.length ? 'red' : 'green', me.role === 'tc' ? '#dashboard' : '#calendar')}
       </div>
       ${isMgr() ? `<div class="card table"><h2>Agents summary</h2><table><tr><th>Agent</th><th>Leads</th><th>Signed clients</th><th>Follow-ups</th><th>Late follow-ups</th><th>Oldest late</th><th>State</th></tr>
-        ${team.map((x) => `<tr><td>${avatar(x.u.name)} ${esc(x.u.name)}</td><td>${x.leads}</td><td>${x.signed}</td><td>${x.follow}</td><td><b>${x.late}</b></td><td>${x.oldest ? day(x.oldest) : '—'}</td><td>${x.late ? pill('Late', 'bad') : pill('On time', 'good')}</td></tr>`).join('')}
+        ${team.map((x) => `<tr><td>${avatar(x.u.name, x.u.photo)} ${esc(x.u.name)}</td><td>${x.leads}</td><td>${x.signed}</td><td>${x.follow}</td><td><b>${x.late}</b></td><td>${x.oldest ? day(x.oldest) : '—'}</td><td>${x.late ? pill('Late', 'bad') : pill('On time', 'good')}</td></tr>`).join('')}
         ${Object.values(rest).some(Boolean) ? `<tr><td class="muted">Unassigned / inactive</td><td>${rest.leads}</td><td>${rest.signed}</td><td>${rest.follow}</td><td>${rest.late}</td><td></td><td></td></tr>` : ''}
         <tr class="total"><td>Total</td><td>${leads.length}</td><td>${signed}</td><td>${pending.length}</td><td>${late.length}</td><td></td><td></td></tr></table></div>` : ''}
       <div class="two">
@@ -498,7 +526,7 @@
   // Open Leads & Contacts showing only these leads (from the calendar or a follow-up card).
   function gotoLeads(ids, label) {
     focus = { ids: new Set(ids), label };
-    filters = { q: '', source: '', agent: '', status: '' };
+    filters = { q: '', source: '', agent: '', status: '', temp: '' };
     pageNo = 0;
     if (location.hash === '#contacts') render(); else location.hash = '#contacts';
   }
@@ -507,7 +535,7 @@
     if (c.lead_status === 'signed' && me.role !== 'tc') return false;
     const text = `${fullName(c)} ${c.phone || ''} ${c.email || ''} ${c.tags || ''}`.toLowerCase();
     return text.includes(filters.q.toLowerCase()) && (!filters.source || c.lead_source === filters.source) &&
-      (!filters.agent || (c.assigned_agent_id || 'none') === filters.agent) && (!filters.status || c.lead_status === filters.status);
+      (!filters.agent || (c.assigned_agent_id || 'none') === filters.agent) && (!filters.status || c.lead_status === filters.status) && (!filters.temp || c.temperature === filters.temp);
   }).sort((a, b) => b.created_at.localeCompare(a.created_at));
 
   function contacts(el) {
@@ -519,7 +547,7 @@
       <div class="card"><div class="row"><input id="q" placeholder="Search name, phone, email, tag" value="${esc(filters.q)}">
         <select id="source">${opts({ ...sources(), '': 'All sources' }, filters.source)}</select>
         ${isMgr() ? `<select id="agent">${opts({ ...agents('All agents'), none: 'Unassigned' }, filters.agent)}</select>` : ''}
-        <select id="status">${opts(statuses, filters.status)}</select></div><div id="list"></div></div>`;
+        <select id="status">${opts(statuses, filters.status)}</select><select id="temp">${opts({ '': 'All temperatures', ...TEMPS }, filters.temp)}</select></div><div id="list"></div></div>`;
     const draw = () => {
       const rows = filtered(), pages = Math.max(1, Math.ceil(rows.length / PAGE));
       pageNo = Math.min(Math.max(pageNo, 0), pages - 1);
@@ -531,9 +559,9 @@
       $('#list').innerHTML = `<p class="muted">${rows.length} contacts</p>
         ${focus ? `<div class="focus">Showing: <b>${esc(focus.label)}</b> <button class="small" id="unfocus">Show all leads</button></div>` : ''}
         ${isMgr() ? `<div class="row"><select id="bulk">${opts(agents('Assign selected to…'))}</select><button class="danger" id="delsel" disabled>Delete selected</button></div>` : ''}
-        ${pager}<div class="table slide"><table><tr>${isMgr() ? '<th><input type="checkbox" id="all"></th>' : ''}<th>Name</th><th>Phone</th><th>Source</th><th>Status</th><th>Assigned to</th><th>Last contact</th></tr>
+        ${pager}<div class="table slide"><table><tr>${isMgr() ? '<th><input type="checkbox" id="all"></th>' : ''}<th>Name</th><th>Phone</th><th>Source</th><th>Status</th><th>Temperature</th><th>Assigned to</th><th>Last contact</th></tr>
         ${shown.map((c) => `<tr>${isMgr() ? `<td><input type="checkbox" class="pick" value="${esc(c.id)}"></td>` : ''}<td><a class="link" href="#contact/${esc(c.id)}">${esc(fullName(c))}</a></td><td class="phone">${esc(c.phone)}${waButton(c)}</td>
-          <td>${c.lead_source ? pill(c.lead_source) : ''}</td><td>${statusSelect(c)}</td><td>${esc(userName(c.assigned_agent_id))}</td><td>${when(c.last_contacted_at)}</td></tr>`).join('')}</table></div>${pager}`;
+          <td>${c.lead_source ? pill(c.lead_source) : ''}</td><td>${statusSelect(c)}</td><td>${tempSelect(c)}</td><td>${esc(userName(c.assigned_agent_id))}</td><td>${when(c.last_contacted_at)}</td></tr>`).join('')}</table></div>${pager}`;
       $('#list').querySelectorAll('[data-page]').forEach((x) => (x.onclick = () => { pageNo = +x.dataset.page; draw(); $('#list').scrollIntoView(); }));
       if ($('#unfocus')) $('#unfocus').onclick = () => { focus = null; pageNo = 0; draw(); };
       bindStatus($('#list'));
@@ -555,7 +583,7 @@
       };
     };
     draw();
-    ['q', 'source', 'agent', 'status'].forEach((k) => { const x = $('#' + k); if (x) x.oninput = () => { filters[k] = x.value; pageNo = 0; draw(); }; });
+    ['q', 'source', 'agent', 'status', 'temp'].forEach((k) => { const x = $('#' + k); if (x) x.oninput = () => { filters[k] = x.value; pageNo = 0; draw(); }; });
     if ($('#add')) $('#add').onclick = () => contactForm();
     if (isMgr()) {
       $('#imp').onclick = () => $('#file').click();
@@ -568,6 +596,7 @@
     form(c.id ? 'Edit contact' : 'New lead', `
       <label>First name<input name="first_name" required value="${esc(c.first_name)}"></label>
       <label>Last name<input name="last_name" value="${esc(c.last_name)}"></label>
+      ${me.role === 'agent' && c.id ? '' : `<label>Referred by<select name="referred_by">${opts({ '': '—', ...Object.fromEntries(D.contacts.filter((x) => x.id !== c.id).sort((a, b) => fullName(a).localeCompare(fullName(b))).map((x) => [x.id, `${fullName(x)} ${x.phone || ''}`])), ...(c.referred_by && !byId('contacts', c.referred_by) ? { [c.referred_by]: 'Another agent’s lead' } : {}) }, c.referred_by)}</select></label>`}
       ${me.role !== 'agent' || !c.id || c.created_by === me.id ? `<label>Type<select name="contact_type">${opts(TYPES, c.contact_type || 'survey')}</select></label>` : ''}
       ${me.role === 'agent' && c.id ? '<p class="muted">Only an Admin can change the other details.</p>' : `
       <label>Phone<input name="phone" value="${esc(c.phone)}"></label>
@@ -577,6 +606,7 @@
       <label>Tags<input name="tags" value="${esc(c.tags)}"></label>`}`,
     (v) => {
       if ('assigned_agent_id' in v) v.assigned_agent_id ||= null;
+      if ('referred_by' in v) v.referred_by ||= null;
       if (!c.id && v.phone && D.contacts.some((x) => x.phone === v.phone.trim())) throw new Error('A lead with this phone already exists');
       return c.id ? S.update('contacts', c.id, v) : S.insert('contacts', v);
     });
@@ -624,8 +654,66 @@
 
   const NOTE_TYPES = { call: 'Call', email: 'Email', sms: 'SMS / WhatsApp', meeting: 'Meeting', note: 'Note' };
   // Your own comment, and only on the day you posted it (Cairo date). The database checks the same.
-  const canEditComment = (a) => a.user_id === me.id && a.type !== 'status_change' &&
+  const canEditComment = (a) => a.user_id === me.id && isComment(a) &&
     new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(a.created_at)) === cairoToday();
+
+  // ---- profile photo ----
+  async function smallPhoto(file) {
+    if (!file.type.startsWith('image/')) throw new Error('Choose a picture file');
+    let img;
+    try { img = await createImageBitmap(file); } catch (e) { throw new Error('Could not read this picture'); }
+    const side = Math.min(img.width, img.height), box = document.createElement('canvas');
+    box.width = box.height = 128;
+    const g = box.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, 128, 128);
+    g.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 128, 128);
+    return box.toDataURL('image/jpeg', 0.85);
+  }
+  function photoForm() {
+    form('My photo', `<p>${avatar(me.name, me.photo).replace('class="avatar"', 'class="avatar big"')}</p><label>Choose a picture<input name="file" type="file" accept="image/*" required></label>
+      ${me.photo ? '<button type="button" class="small danger" id="nophoto">Remove photo</button>' : ''}`,
+      async () => S.setPhoto(await smallPhoto($('#drawer [name="file"]').files[0])), (d) => {
+        if ($('#nophoto', d)) $('#nophoto', d).onclick = async () => { if (await act(() => S.setPhoto(null), 'Saved')) d.hidden = true; };
+      });
+  }
+  document.addEventListener('click', (e) => { if (e.target.closest('#photo')) photoForm(); });
+
+  // ---- calculator ----
+  // Works out + − × ÷ and % without running the text as code.
+  function calculate(text) {
+    const parts = String(text).replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-').replace(/[,\s]/g, '').match(/\d+\.?\d*|\.\d+|[-+*/%()]|./g) || [];
+    let i = 0;
+    const value = () => {
+      if (parts[i] === '-') { i++; return -value(); }
+      let n;
+      if (parts[i] === '(') { i++; n = sum(); if (parts[i++] !== ')') return NaN; } else n = /^[\d.]+$/.test(parts[i] || '') ? Number(parts[i++]) : NaN;
+      while (parts[i] === '%') { i++; n /= 100; }
+      return n;
+    };
+    const product = () => { let n = value(); while (parts[i] === '*' || parts[i] === '/') n = parts[i++] === '*' ? n * value() : n / value(); return n; };
+    const sum = () => { let n = product(); while (parts[i] === '+' || parts[i] === '-') n = parts[i++] === '+' ? n + product() : n - product(); return n; };
+    const out = sum();
+    return i === parts.length && Number.isFinite(out) ? String(Number(out.toFixed(8))) : null;
+  }
+  let calc;
+  function openCalc() {
+    if (calc) { calc.hidden = !calc.hidden; return; }
+    calc = document.createElement('div');
+    calc.className = 'calc';
+    calc.innerHTML = `<div class="head"><b>Calculator</b><button type="button" class="small" data-x>Close</button></div><input inputmode="decimal" aria-label="Calculator" dir="ltr" data-raw><div class="keys">${['C', '(', ')', '⌫', '7', '8', '9', '÷', '4', '5', '6', '×', '1', '2', '3', '−', '0', '.', '%', '+', '='].map((k) => `<button type="button" data-k="${k}"${k === '=' ? ' class="primary"' : ''} data-raw>${k}</button>`).join('')}</div>`;
+    document.body.appendChild(calc);
+    const screen = $('input', calc);
+    const equals = () => { const r = calculate(screen.value); if (r === null) toast('Check the calculation', true); else screen.value = r; };
+    calc.onclick = (e) => {
+      if (e.target.closest('[data-x]')) return void (calc.hidden = true);
+      const k = e.target.closest('[data-k]')?.dataset.k;
+      if (!k) return;
+      if (k === 'C') screen.value = ''; else if (k === '⌫') screen.value = screen.value.slice(0, -1); else if (k === '=') equals(); else screen.value += k;
+    };
+    screen.onkeydown = (e) => { if (e.key === 'Enter' || e.key === '=') { e.preventDefault(); equals(); } if (e.key === 'Escape') calc.hidden = true; };
+    screen.focus();
+  }
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-calc]')) openCalc(); });
 
   function profile(el, id) {
     const c = byId('contacts', id);
@@ -638,8 +726,11 @@
     const canEdit = me.role !== 'tc';
     el.innerHTML = `<div class="head"><div><h1>${esc(fullName(c))}</h1><span class="muted">${c.lead_status === 'signed' ? 'Client' : 'Lead'} assigned to ${esc(userName(c.assigned_agent_id))} · Type: ${esc(TYPES[c.contact_type])}</span></div>
       <div class="row">${canEdit ? `<button id="edit">${me.role !== 'agent' ? 'Edit' : c.created_by === me.id ? 'Edit name / type' : 'Edit name'}</button>${usePipeline() ? '<button id="newdeal">+ Deal</button>' : ''}` : ''}${c.lead_status === 'signed' ? '' : '<button id="task">+ Follow-up</button>'}${isMgr() ? '<button class="danger" id="del">Delete</button>' : ''}</div></div>
-      <div class="card"><span class="muted">Status</span> ${statusSelect(c)} ${c.lead_source ? pill(c.lead_source) : ''} ${(c.tags || '').split(',').filter((t) => t.trim()).map((t) => pill(t.trim(), 'info')).join(' ')}
-        <p><span>Phone:</span> <bdi>${esc(c.phone) || '—'}</bdi>${waButton(c)} &nbsp; <span>Email:</span> <bdi>${esc(c.email) || '—'}</bdi> &nbsp; <span>Last contact:</span> <span>${when(c.last_contacted_at)}</span></p></div>
+      <div class="card"><span class="muted">Status</span> ${statusSelect(c)} <span class="muted">Temperature</span> ${tempSelect(c)} ${c.lead_source ? pill(c.lead_source) : ''} ${(c.tags || '').split(',').filter((t) => t.trim()).map((t) => pill(t.trim(), 'info')).join(' ')}
+        <p><span>Phone:</span> <bdi>${esc(c.phone) || '—'}</bdi>${waButton(c)} &nbsp; <span>Email:</span> <bdi>${esc(c.email) || '—'}</bdi> &nbsp; <span>Last contact:</span> <span>${when(c.last_contacted_at)}</span></p>
+        ${c.lead_status === 'not_interested' && c.not_interested_reason ? `<p><span class="muted">Why not interested:</span> <span>${REASONS[c.not_interested_reason] || ''}</span></p>` : ''}
+        ${byId('contacts', c.referred_by) ? `<p><span class="muted">Referred by:</span> <a class="link" data-raw href="#contact/${esc(c.referred_by)}">${esc(fullName(byId('contacts', c.referred_by)))}</a></p>` : ''}
+        ${D.contacts.some((x) => x.referred_by === c.id) ? `<p><span class="muted">Brought in:</span> ${D.contacts.filter((x) => x.referred_by === c.id).map((x) => `<a class="link" data-raw href="#contact/${esc(x.id)}">${esc(fullName(x))}</a>`).join(' · ')}</p>` : ''}</div>
       ${!usePipeline() ? '' : `<div class="card"><h2>Deals</h2>${deals.map((d) => `<p><a class="link" data-deal="${esc(d.id)}">${esc(d.title)}</a> ${pill(STAGES[d.stage])} ${money(d.deal_value)}</p>`).join('') || '<p class="muted">No deals yet.</p>'}</div>
       <div class="card table"><h2>Compliance documents</h2><table>${docs.map((x) => `<tr><td>${esc(x.doc_name)}<div class="muted">${esc(byId('deals', x.deal_id).title)}</div></td>
         <td>${pill(x.status.replace('_', ' '), { approved: 'good', rejected: 'bad', missing: 'warn', pending_review: 'info' }[x.status])}</td>
@@ -648,15 +739,27 @@
       <div class="card"><h2>Follow-ups</h2>${tasks.map((t) => `<p><label style="display:inline;font-size:14px;color:inherit"><input type="checkbox" style="display:inline;width:auto" data-task="${esc(t.id)}" ${t.done ? 'checked' : ''}> ${esc(t.title)}</label> <span class="muted">${when(t.due_at)}</span> ${c.lead_status !== 'signed' && isLate(t) ? pill('overdue', 'bad') : ''}</p>`).join('') || '<p class="muted">No follow-ups.</p>'}</div>
       ${settings().assets_enabled ? `<div class="card"><h2>Properties / Policies / Portfolios</h2>${assets.map((a) => `<p>${pill(a.kind)} ${esc(a.name)} — ${money(a.value)} <span class="muted">${esc(a.status)}</span></p>`).join('') || '<p class="muted">None linked.</p>'}${canEdit ? '<button class="small" id="asset">+ Add</button>' : ''}</div>` : ''}
       <div class="card"><h2>Notes &amp; activity timeline</h2><form id="log" class="row"><select name="type">${opts(NOTE_TYPES)}</select>
-        <input name="summary" required placeholder="What happened?" style="flex:1;min-width:200px"><button class="primary">Add Comment</button></form><br>
-        <div class="timeline">${acts.map((a) => `<div>${pill(a.type.replace('_', ' '))} ${esc(a.summary)}<div class="muted">${when(a.created_at)} · ${esc(byId('users', a.user_id)?.name || 'System')}${new Date(a.updated_at) - new Date(a.created_at) > 2000 ? ' · <span>edited</span>' : ''}</div>${canEditComment(a) ? `<button class="small" data-edit-note="${esc(a.id)}">Edit</button>` : ''}</div>`).join('') || '<p class="muted">No activity yet.</p>'}</div></div>`;
+        <input name="summary" required placeholder="What happened?" style="flex:1;min-width:200px"><button class="primary">Add Comment</button>${needsFollowUp(c) ? followUpField() : ''}</form><br>
+        <div class="timeline">${acts.map((a) => `<div>${pill(a.type.replace('_', ' '))} ${a.deleted_at ? '<i class="muted">Comment deleted</i>' : esc(a.summary)}<div class="muted">${when(a.created_at)} · ${esc(byId('users', a.user_id)?.name || 'System')}${a.deleted_at ? ` · <span>Deleted on ${when(a.deleted_at)}</span>` : new Date(a.updated_at) - new Date(a.created_at) > 2000 ? ' · <span>edited</span>' : ''}</div>${canEditComment(a) ? `<button class="small" data-edit-note="${esc(a.id)}">Edit</button> <button class="small danger" data-del-note="${esc(a.id)}">Delete</button>` : ''}</div>`).join('') || '<p class="muted">No activity yet.</p>'}</div></div>`;
     bindStatus(el);
     el.querySelectorAll('[data-edit-note]').forEach((x) => (x.onclick = () => {
       const a = byId('activities', x.dataset.editNote);
       form('Edit comment', `<label>Type<select name="type">${opts(NOTE_TYPES, a.type)}</select></label><label>Comment<textarea name="summary" rows="4" required data-raw>${esc(a.summary)}</textarea></label>`,
         (v) => { if (!v.summary.trim()) throw new Error('Write the comment first'); return S.update('activities', a.id, { type: v.type, summary: v.summary.trim() }); });
     }));
-    $('#log').onsubmit = (e) => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target)); act(() => S.insert('activities', { ...v, contact_id: id, user_id: me.id }), 'Comment added').then((done) => done && askFollowUp(id)); };
+    $('#log').onsubmit = async (e) => {
+      e.preventDefault();
+      const { due_at, ...v } = Object.fromEntries(new FormData(e.target)), button = $('button.primary', e.target);
+      button.disabled = true;
+      const done = await act(async () => {
+        if (needsFollowUp(c)) await saveFollowUp(c, futureTime(due_at));
+        await S.insert('activities', { ...v, contact_id: id, user_id: me.id });
+      }, 'Comment added');
+      if (!done) button.disabled = false;
+    };
+    el.querySelectorAll('[data-del-note]').forEach((x) => (x.onclick = () => {
+      if (confirm('Delete this comment? Its text is erased, and the timeline shows that you deleted a comment.')) act(() => S.deleteComment(x.dataset.delNote), 'Comment deleted');
+    }));
     if (canEdit) { $('#edit').onclick = () => contactForm(c); if ($('#newdeal')) $('#newdeal').onclick = () => dealForm({ contact_id: id }); }
     if ($('#task')) $('#task').onclick = () => form('New follow-up', '<label>What to do<input name="title" required value="Follow-up call"></label><label>Due<input name="due_at" type="datetime-local" required></label>',
       (v) => S.insert('tasks', { title: v.title, due_at: new Date(v.due_at).toISOString(), contact_id: id, assigned_agent_id: c.assigned_agent_id, done: false }));
@@ -788,7 +891,7 @@
     if (me.role === 'tc') return dashboard(el);
     const all = D.contacts.filter((c) => c.lead_status === 'signed').map((c) => {
       const won = D.deals.filter((d) => d.contact_id === c.id && d.stage === 'closed_won');
-      const note = D.activities.filter((a) => a.contact_id === c.id && a.type !== 'status_change').sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+      const note = D.activities.filter((a) => a.contact_id === c.id && isComment(a)).sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
       return { c, note, status: D.client_statuses.find((r) => r.contact_id === c.id)?.status || 'active', value: won.reduce((s, d) => s + +d.deal_value, 0) };
     }).sort((a, b) => String(b.c.signed_at).localeCompare(String(a.c.signed_at)));
     const rows = all.filter((x) => !isMgr() || !clientFilter || x.status === clientFilter);
@@ -823,7 +926,7 @@
     const prints = D.daily_prints.filter((r) => r.user_id === u.id);
     const actual = {
       print: prints.filter((r) => r.day.startsWith(month)).reduce((s, r) => s + +r.value, 0),
-      comments: D.activities.filter((a) => a.user_id === u.id && a.type !== 'status_change' && inMonth(a.created_at)).length,
+      comments: D.activities.filter((a) => a.user_id === u.id && isComment(a) && inMonth(a.created_at)).length,
       followups: D.tasks.filter((t) => t.assigned_agent_id === u.id && t.done && inMonth(t.due_at)).length,
       signed: D.contacts.filter((c) => c.lead_status === 'signed' && inMonth(c.signed_at) && credit(c) === u.id).length,
       late: current ? openTasks().filter((t) => t.assigned_agent_id === u.id && isLate(t)).length : null,
@@ -860,7 +963,7 @@
       const rows = people.map((p) => agentStats(p, teamMonth)).sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || b.actual.print - a.actual.print);
       el.innerHTML = `<div class="head"><h1>Team Performance</h1>${controls}</div>
         <div class="card table"><table><tr><th>Agent</th><th>Leads</th><th>Month print</th><th>Comments</th><th>Follow-ups done</th><th>Signed</th><th>Late now</th><th>KPI score</th></tr>
-        ${rows.map((x) => `<tr><td>${avatar(x.u.name)} <a class="link" href="#team/${esc(x.u.id)}">${esc(x.u.name)}</a></td><td>${x.leads.length}</td><td><b>${num(x.actual.print)}</b></td><td>${x.actual.comments}</td><td>${x.actual.followups}</td><td>${x.actual.signed}</td><td>${x.actual.late ?? '—'}</td><td>${scoreCell(x.score)}</td></tr>`).join('')}</table></div>
+        ${rows.map((x) => `<tr><td>${avatar(x.u.name, x.u.photo)} <a class="link" href="#team/${esc(x.u.id)}">${esc(x.u.name)}</a></td><td>${x.leads.length}</td><td><b>${num(x.actual.print)}</b></td><td>${x.actual.comments}</td><td>${x.actual.followups}</td><td>${x.actual.signed}</td><td>${x.actual.late ?? '—'}</td><td>${scoreCell(x.score)}</td></tr>`).join('')}</table></div>
         <p class="muted">Select an agent to see their leads, daily print, KPI and calendar.</p>`;
     } else {
       const x = agentStats(u, teamMonth);
@@ -870,7 +973,7 @@
       const months = [...new Set([...x.prints.map((r) => r.day.slice(0, 7)), teamMonth])].sort().reverse();
       const tasks = D.tasks.filter((t) => t.assigned_agent_id === u.id && !isSigned(t) && ymd(t.due_at).startsWith(teamMonth)).sort(byDue);
       const blank = new Date(y, m - 1, 1).getDay();
-      el.innerHTML = `<div class="head"><div><a class="link" href="#team">‹ All agents</a><h1>${avatar(u.name)} ${esc(u.name)}</h1></div>${controls}</div>
+      el.innerHTML = `<div class="head"><div><a class="link" href="#team">‹ All agents</a><h1>${avatar(u.name, u.photo)} ${esc(u.name)}</h1></div>${controls}</div>
         <div class="card"><div class="head"><h2>KPI for ${new Date(y, m - 1).toLocaleString(loc(), { month: 'long', year: 'numeric' })}</h2><div style="min-width:200px">${scoreCell(x.score)}</div></div>
           <div class="grid">${x.kpis.map((k) => `<div class="metric"><span class="muted">${k.label}</span><b>${k.value == null ? '—' : num(k.value)}${k.target == null ? '' : `<small> / ${num(k.target)}</small>`}</b>${k.ratio == null ? '<span class="muted">not scored</span>' : bar(Math.round(k.ratio * 100))}</div>`).join('')}</div></div>
         <div class="card table"><h2>Leads assigned (${x.leads.length}) <span class="muted">+ ${x.signedNow} signed client(s)</span></h2><div class="scroll"><table><tr><th>Lead</th><th>Phone</th><th>Status</th><th>Last contact</th></tr>
@@ -925,7 +1028,7 @@
     el.innerHTML = `<div class="head"><div><h1>Login Activity</h1><span class="muted">${current ? `${summary.filter((x) => x.now).length} online now` : 'Past month'}</span></div>
         <div class="row"><input type="month" id="amonth" value="${esc(actMonth)}" aria-label="Month"><button id="aexp">Export Excel</button></div></div>
       <div class="card table"><h2>Team</h2><table><tr><th>Name</th><th>Role</th>${current ? '<th>Now</th><th>Time today</th>' : ''}<th>Month time</th><th>Logins</th><th>Last seen</th></tr>
-        ${summary.map((x) => `<tr><td>${avatar(x.u.name)} ${esc(x.u.name)}</td><td>${ROLES[x.u.role]}</td>${current ? `<td>${x.now ? pill('Online', 'good') : pill('Offline')}</td><td>${x.todays.length ? total(x.todays) : '—'}</td>` : ''}<td><b>${x.rs.length ? total(x.rs) : '—'}</b></td><td>${x.rs.length}</td><td>${when(x.seen)}</td></tr>`).join('')}</table></div>
+        ${summary.map((x) => `<tr><td>${avatar(x.u.name, x.u.photo)} ${esc(x.u.name)}</td><td>${ROLES[x.u.role]}</td>${current ? `<td>${x.now ? pill('Online', 'good') : pill('Offline')}</td><td>${x.todays.length ? total(x.todays) : '—'}</td>` : ''}<td><b>${x.rs.length ? total(x.rs) : '—'}</b></td><td>${x.rs.length}</td><td>${when(x.seen)}</td></tr>`).join('')}</table></div>
       <div class="card table"><div class="head"><h2>Login history</h2><select id="auser" aria-label="Name">${opts({ '': 'Everyone', ...Object.fromEntries(summary.map((x) => [x.u.id, x.u.name])) }, actUser)}</select></div>
         <table><tr><th>Date</th><th>Name</th><th>Login</th><th>Logout</th><th>Duration</th></tr>
         ${rows.slice(0, 300).map((s) => `<tr><td>${day(s.started_at)}</td><td>${esc(userName(s.user_id))}</td><td>${clock(s.started_at)}</td>
@@ -946,14 +1049,154 @@
   const usePipeline = () => settings().pipeline_enabled !== false;
   // Leads nobody has been in touch with lately.
   const quietDays = () => settings().quiet_days || 5;
-  const isQuiet = (c) => !['signed', 'not_interested'].includes(c.lead_status) && Date.now() - new Date(c.last_contacted_at || c.created_at) > quietDays() * 864e5;
+  const isQuiet = (c) => !['signed', 'not_interested', 'canceled'].includes(c.lead_status) && Date.now() - new Date(c.last_contacted_at || c.created_at) > quietDays() * 864e5;
+
+  // ---- lead temperature, why not interested, referrals ----
+  const TEMPS = { hot: 'Hot', warm: 'Warm', cold: 'Cold' };
+  const REASONS = { no_money: 'No money available now', bank: 'Prefers bank deposits', risk: 'Thinks the stock market is risky', other_broker: 'Already with another broker', time: 'No time to follow the market', unsuitable: 'Our services do not suit them', other: 'Other reason' };
+  const tempSelect = (c) => (me.role === 'tc' ? (c.temperature ? pill(TEMPS[c.temperature]) : '') : `<select class="temp ${c.temperature || ''}" data-temp="${esc(c.id)}" aria-label="Temperature">${opts({ '': '—', ...TEMPS }, c.temperature)}</select>`);
+  function askReason(c) {
+    form('Why not interested?', `<p data-raw><b>${esc(fullName(c))}</b></p><label>Reason<select name="reason" required>${opts({ '': 'Choose…', ...REASONS }, c.not_interested_reason)}</select></label>
+      <label>Note (optional)<input name="note"></label>`, async (v) => {
+      await S.update('contacts', c.id, { lead_status: 'not_interested', not_interested_reason: v.reason });
+      if (v.note?.trim()) await S.insert('activities', { contact_id: c.id, user_id: me.id, type: 'note', summary: v.note.trim() });
+    });
+    // Closing without saving puts the old status back.
+    $('#drawer [data-x]').onclick = () => { $('#drawer').hidden = true; render(); };
+  }
+  const reasonCounts = (list) => Object.entries(REASONS).map(([k, label]) => ({ label, n: list.filter((c) => c.lead_status === 'not_interested' && c.not_interested_reason === k).length })).filter((x) => x.n).sort((a, b) => b.n - a.n);
+  const reasonTable = (list) => { const rows = reasonCounts(list); return `<div class="card table"><h2>Why not interested</h2>${rows.length ? `<table><tr><th>Reason</th><th>Leads</th></tr>${rows.map((x) => `<tr><td>${x.label}</td><td>${x.n}</td></tr>`).join('')}</table>` : '<p class="muted">No reasons recorded yet.</p>'}</div>`; };
+  const referrerTable = (list) => {
+    const by = {};
+    list.forEach((c) => { if (c.referred_by && byId('contacts', c.referred_by)) (by[c.referred_by] ||= []).push(c); });
+    const rows = Object.entries(by).sort((a, b) => b[1].length - a[1].length).slice(0, 10);
+    return `<div class="card table"><h2>Top referrers</h2>${rows.length ? `<table><tr><th>Name</th><th>Brought in</th><th>Signed</th></tr>${rows.map(([id, cs]) => `<tr><td data-raw><a class="link" href="#contact/${esc(id)}">${esc(fullName(byId('contacts', id)))}</a></td><td>${cs.length}</td><td>${cs.filter((c) => c.lead_status === 'signed').length}</td></tr>`).join('')}</table>` : '<p class="muted">No referrals recorded yet.</p>'}</div>`;
+  };
+
+  // ---- my day ----
+  function myDay(el) {
+    if (me.role === 'tc') return dashboard(el);
+    const today = ymd(Date.now());
+    const tasks = openTasks().filter((t) => t.assigned_agent_id === me.id).sort(byDue);
+    const late = tasks.filter(isLate), due = tasks.filter((t) => !isLate(t) && ymd(t.due_at) === today);
+    const mine = D.contacts.filter((c) => c.assigned_agent_id === me.id && c.lead_status !== 'signed').sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const fresh = mine.filter((c) => c.lead_status === 'new'), hot = mine.filter((c) => c.temperature === 'hot' && !['not_interested', 'canceled'].includes(c.lead_status));
+    const people = (list, none) => list.slice(0, 15).map((c) => `<div class="task"><div class="what"><a class="link" data-raw href="#contact/${esc(c.id)}">${esc(fullName(c))}</a><div class="muted">${esc(c.phone)}</div></div>${c.temperature ? pill(TEMPS[c.temperature], c.temperature === 'hot' ? 'bad' : c.temperature === 'warm' ? 'warn' : 'info') : ''}${waButton(c)}</div>`).join('') + (list.length > 15 ? `<p class="muted">and ${list.length - 15} more</p>` : '') || `<p class="muted">${none}</p>`;
+    const box = (title, n, body) => `<div class="card"><h2>${title} (${n})</h2><div class="list">${body}</div></div>`;
+    el.innerHTML = `<div class="head"><div><h1>My Day</h1><span class="muted">${new Date().toLocaleDateString(loc(), { weekday: 'long', day: 'numeric', month: 'long' })}</span></div></div>
+      <div class="two">${box('Late follow-ups', late.length, late.map((t) => taskItem(t)).join('') || '<p class="muted">Nothing is late.</p>')}
+      ${box('Today', due.length, due.map((t) => taskItem(t)).join('') || '<p class="muted">Nothing else scheduled today.</p>')}
+      ${box('New leads to call', fresh.length, people(fresh, 'No new leads waiting.'))}
+      ${box('Hot leads', hot.length, people(hot, 'Mark a lead as Hot to see it here.'))}</div>`;
+    bindTasks(el);
+  }
+
+  // ---- seminars ----
+  const dayName = (v) => day(v + 'T12:00');
+  function seminarForm(s = {}) {
+    form(s.id ? 'Edit seminar' : 'New seminar', `<label>Seminar name<input name="name" required value="${esc(s.name)}"></label><label>Date<input name="day" type="date" required value="${esc(s.day)}"></label>`,
+      (v) => (s.id ? S.update('seminars', s.id, v) : S.insert('seminars', v)));
+  }
+  function registerForm(s) {
+    const taken = new Set(D.seminar_people.filter((p) => p.seminar_id === s.id).map((p) => p.contact_id));
+    const list = D.contacts.filter((c) => !taken.has(c.id)).sort((a, b) => (b.lead_source === 'Seminar') - (a.lead_source === 'Seminar') || fullName(a).localeCompare(fullName(b)));
+    form('Register people', `<input id="pickq" placeholder="Search name or phone" aria-label="Search name or phone"><div class="picker">${list.map((c) => `<label data-raw data-find="${esc(`${fullName(c)} ${c.phone || ''}`.toLowerCase())}"><input type="checkbox" name="p_${esc(c.id)}"> ${esc(fullName(c))} <span class="muted">${esc(c.phone)}</span></label>`).join('')}</div>`,
+      async (v) => {
+        const ids = Object.keys(v).filter((k) => k.startsWith('p_')).map((k) => k.slice(2));
+        if (!ids.length) throw new Error('Tick some leads first');
+        for (const contact_id of ids) await S.insert('seminar_people', { seminar_id: s.id, contact_id, attended: false });
+      }, (d) => { $('#pickq', d).oninput = (e) => d.querySelectorAll('[data-find]').forEach((x) => (x.hidden = !x.dataset.find.includes(e.target.value.toLowerCase()))); });
+  }
+  function seminars(el, id) {
+    if (me.role === 'tc') return dashboard(el);
+    const s = id && byId('seminars', id);
+    const counts = (sid) => {
+      const rows = D.seminar_people.filter((p) => p.seminar_id === sid), came = rows.filter((p) => p.attended);
+      return { rows, came: came.length, signed: came.filter((p) => byId('contacts', p.contact_id)?.lead_status === 'signed').length };
+    };
+    if (!s) {
+      el.innerHTML = `<div class="head"><h1>Seminars</h1>${isMgr() ? '<button class="primary" id="newsem">+ New seminar</button>' : ''}</div>
+        <div class="card table"><table><tr><th>Seminar name</th><th>Date</th><th>Registered</th><th>Attended</th><th>Signed</th></tr>
+        ${[...D.seminars].sort((a, b) => b.day.localeCompare(a.day)).map((x) => { const n = counts(x.id); return `<tr><td data-raw><a class="link" href="#seminars/${esc(x.id)}">${esc(x.name)}</a></td><td>${dayName(x.day)}</td><td>${n.rows.length}</td><td>${n.came}</td><td>${n.signed}</td></tr>`; }).join('') || '<tr><td colspan="5" class="muted">No seminars yet.</td></tr>'}</table></div>`;
+      if ($('#newsem')) $('#newsem').onclick = () => seminarForm();
+      return;
+    }
+    const n = counts(s.id);
+    el.innerHTML = `<div class="head"><div><a class="link" href="#seminars">‹ All seminars</a><h1 data-raw>${esc(s.name)}</h1><span class="muted">${dayName(s.day)}</span></div>
+        <div class="row"><button class="primary" id="reg">+ Register people</button>${isMgr() ? '<button id="editsem">Edit</button><button class="danger" id="delsem">Delete</button>' : ''}</div></div>
+      <div class="grid">${[['Registered', n.rows.length], ['Attended', n.came], ['Signed', n.signed]].map(([l, v]) => `<div class="card kpi blue"><span>${l}</span><b>${v}</b></div>`).join('')}</div>
+      <div class="card table"><table><tr><th>Name</th><th>Phone</th><th>Status</th><th>Attended</th><th></th></tr>
+      ${n.rows.map((p) => { const c = byId('contacts', p.contact_id); return c ? `<tr><td data-raw><a class="link" href="#contact/${esc(c.id)}">${esc(fullName(c))}</a></td><td class="phone">${esc(c.phone)}${waButton(c)}</td><td>${pill(...contactStatus(c))}</td>
+        <td><input type="checkbox" data-came="${esc(p.id)}" ${p.attended ? 'checked' : ''} aria-label="Attended"></td><td><button class="small" data-unreg="${esc(p.id)}">Remove</button></td></tr>` : ''; }).join('') || '<tr><td colspan="5" class="muted">Nobody is registered yet.</td></tr>'}</table></div>`;
+    $('#reg').onclick = () => registerForm(s);
+    if (isMgr()) {
+      $('#editsem').onclick = () => seminarForm(s);
+      $('#delsem').onclick = async () => { if (confirm('Delete this seminar and its attendance list? The leads stay.') && (await act(() => S.remove('seminars', s.id), 'Deleted'))) location.hash = '#seminars'; };
+    }
+    el.querySelectorAll('[data-came]').forEach((x) => (x.onchange = () => act(() => S.update('seminar_people', x.dataset.came, { attended: x.checked }), 'Saved')));
+    el.querySelectorAll('[data-unreg]').forEach((x) => (x.onclick = () => act(() => S.remove('seminar_people', x.dataset.unreg), 'Removed')));
+  }
+
+  // ---- monthly report ----
+  let repMonth = '';
+  function report(el) {
+    if (!isMgr()) return dashboard(el);
+    repMonth ||= ymd(Date.now()).slice(0, 7);
+    const [y, m] = repMonth.split('-').map(Number);
+    const inMonth = (v) => !!v && ymd(v).slice(0, 7) === repMonth;
+    const added = D.contacts.filter((c) => inMonth(c.created_at));
+    const people = D.users.filter((u) => u.role !== 'tc' && u.status === 'active').map((u) => agentStats(u, repMonth)).sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || b.actual.print - a.actual.print);
+    const sems = D.seminars.filter((s) => s.day.startsWith(repMonth));
+    const totals = [['New leads', added.length], ['Clients signed', D.contacts.filter((c) => c.lead_status === 'signed' && inMonth(c.signed_at)).length],
+      ['Comments added', D.activities.filter((a) => isComment(a) && inMonth(a.created_at)).length], ['Follow-ups done', D.tasks.filter((t) => t.done && inMonth(t.due_at)).length],
+      ['Monthly print', num(D.daily_prints.filter((r) => r.day.startsWith(repMonth)).reduce((s, r) => s + +r.value, 0))]];
+    const sources = [...new Set(added.map((c) => c.lead_source || ''))].map((name) => ({ name, all: added.filter((c) => (c.lead_source || '') === name) })).sort((a, b) => b.all.length - a.all.length);
+    el.innerHTML = `<div class="head"><div><h1>Monthly Report</h1><span class="muted">Aspire Securities &amp; Bonds · ${new Date(y, m - 1).toLocaleString(loc(), { month: 'long', year: 'numeric' })}</span></div>
+        <div class="row noprint"><input type="month" id="rmonth" value="${esc(repMonth)}" aria-label="Month"><button class="primary" id="print-report">Print / save as PDF</button></div></div>
+      <div class="grid">${totals.map(([l, v]) => `<div class="card kpi blue"><span>${l}</span><b>${v}</b></div>`).join('')}</div>
+      <div class="card table"><h2>Agents</h2><table><tr><th>Agent</th><th>New leads</th><th>Signed</th><th>Comments</th><th>Follow-ups done</th><th>Month print</th><th>KPI score</th></tr>
+        ${people.map((x) => `<tr><td data-raw>${esc(x.u.name)}</td><td>${added.filter((c) => c.assigned_agent_id === x.u.id).length}</td><td>${x.actual.signed}</td><td>${x.actual.comments}</td><td>${x.actual.followups}</td><td>${num(x.actual.print)}</td><td>${x.score == null ? '—' : x.score + '%'}</td></tr>`).join('')}</table></div>
+      <div class="card table"><h2>New leads by source</h2><table><tr><th>Source</th><th>Leads added</th><th>Signed</th></tr>
+        ${sources.map((x) => `<tr><td>${x.name ? `<span data-raw>${esc(x.name)}</span>` : 'No source'}</td><td>${x.all.length}</td><td>${x.all.filter((c) => c.lead_status === 'signed').length}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">No leads in this period.</td></tr>'}</table></div>
+      ${sems.length ? `<div class="card table"><h2>Seminars</h2><table><tr><th>Seminar name</th><th>Registered</th><th>Attended</th></tr>${sems.map((s) => { const ps = D.seminar_people.filter((p) => p.seminar_id === s.id); return `<tr><td data-raw>${esc(s.name)}</td><td>${ps.length}</td><td>${ps.filter((p) => p.attended).length}</td></tr>`; }).join('')}</table></div>` : ''}
+      ${reasonTable(added)}`;
+    $('#rmonth').onchange = (e) => { if (e.target.value) { repMonth = e.target.value; render(); } };
+    $('#print-report').onclick = () => window.print();
+  }
+
+  // ---- duplicates ----
+  function duplicateGroups() {
+    const keys = new Map(), put = (k, c) => keys.set(k, [...(keys.get(k) || []), c]);
+    D.contacts.forEach((c) => {
+      const phone = waNumber(c.phone) || String(c.phone || '').replace(/\D/g, '');
+      if (phone.length >= 7) put('Same phone|' + phone, c);
+      if (c.email) put('Same email|' + c.email.trim().toLowerCase(), c);
+      if (c.last_name) put('Same name|' + fullName(c).toLowerCase().replace(/\s+/g, ' '), c);
+    });
+    const seen = new Set();
+    return [...keys].filter(([, cs]) => cs.length > 1).map(([k, cs]) => ({ why: k.split('|')[0], list: [...cs].sort((a, b) => a.created_at.localeCompare(b.created_at)) }))
+      .filter((g) => { const id = g.list.map((c) => c.id).sort().join(); return !seen.has(id) && seen.add(id); });
+  }
+  function duplicates(el) {
+    if (!isMgr()) return dashboard(el);
+    const groups = duplicateGroups();
+    el.innerHTML = `<div class="head"><div><h1>Duplicates</h1><span class="muted">Press Keep on the record to keep. The others’ history moves to it, and they go to the Recycle Bin.</span></div></div>
+      ${groups.map((g, i) => `<div class="card table"><h2>${g.why}</h2><table><tr><th>Name</th><th>Phone</th><th>Email</th><th>Status</th><th>Assigned to</th><th>Comments</th><th></th></tr>
+        ${g.list.map((c) => `<tr><td data-raw><a class="link" href="#contact/${esc(c.id)}">${esc(fullName(c))}</a></td><td>${esc(c.phone)}</td><td>${esc(c.email)}</td><td>${pill(...contactStatus(c))}</td><td>${esc(userName(c.assigned_agent_id))}</td>
+          <td>${D.activities.filter((a) => a.contact_id === c.id && isComment(a)).length}</td><td><button class="small" data-keep="${esc(c.id)}" data-group="${i}">Keep</button></td></tr>`).join('')}</table></div>`).join('') || '<div class="card"><p class="muted">No duplicates found.</p></div>'}`;
+    el.querySelectorAll('[data-keep]').forEach((x) => (x.onclick = () => {
+      const keep = byId('contacts', x.dataset.keep), others = groups[+x.dataset.group].list.filter((c) => c.id !== keep.id);
+      if (!confirm(`Merge ${others.length} record(s) into ${fullName(keep)}? Check they are the same person.`)) return;
+      act(async () => { for (const c of others) await S.merge(keep.id, c.id); }, 'Merged');
+    }));
+  }
 
   // ---- which campaigns bring clients ----
   let campMonth = '';
   function campaigns(el) {
     if (!isMgr()) return dashboard(el);
     const list = D.contacts.filter((c) => !campMonth || ymd(c.created_at).startsWith(campMonth));
-    const stats = (rows) => ({ added: rows.length, contacted: rows.filter((c) => c.lead_status !== 'new').length, signed: rows.filter((c) => c.lead_status === 'signed').length });
+    const stats = (rows) => ({ added: rows.length, contacted: rows.filter((c) => !['new', 'no_answer'].includes(c.lead_status)).length, signed: rows.filter((c) => c.lead_status === 'signed').length });
     const rows = [...new Set(list.map((c) => c.lead_source || ''))].map((name) => ({ name, ...stats(list.filter((c) => (c.lead_source || '') === name)) })).sort((a, b) => b.signed - a.signed || b.added - a.added);
     const pct = (x) => (x.added ? Math.round((x.signed / x.added) * 100) : 0);
     const line = (x, label, cls = '') => `<tr class="${cls}"><td>${label}</td><td>${x.added}</td><td>${x.contacted}</td><td>${x.signed}</td><td>${pct(x)}%<div class="bar good"><i style="width:${pct(x)}%"></i></div></td></tr>`;
@@ -961,7 +1204,8 @@
         <div class="row"><input type="month" id="cmonth" value="${esc(campMonth)}" aria-label="Month"><button id="call"${campMonth ? '' : ' disabled'}>All time</button></div></div>
       <div class="card table"><table><tr><th>Source</th><th>Leads added</th><th>Contacted</th><th>Signed</th><th>Signed rate</th></tr>
         ${rows.map((x) => line(x, x.name ? `<span data-raw>${esc(x.name)}</span>` : 'No source')).join('') || '<tr><td colspan="5" class="muted">No leads in this period.</td></tr>'}
-        ${rows.length ? line(stats(list), 'Total', 'total') : ''}</table></div>`;
+        ${rows.length ? line(stats(list), 'Total', 'total') : ''}</table></div>
+      <div class="two">${reasonTable(list)}${referrerTable(list)}</div>`;
     $('#cmonth').onchange = (e) => { campMonth = e.target.value; render(); };
     $('#call').onclick = () => { campMonth = ''; render(); };
   }
@@ -971,8 +1215,8 @@
     const safe = (v) => (v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : typeof v === 'string' && /^[=+\-@\t\r]/.test(v) ? "'" + v : v);
     const wb = XLSX.utils.book_new();
     [['contacts', 'Leads'], ['activities', 'Comments'], ['deals', 'Deals'], ['tasks', 'Follow-ups'], ['compliance_docs', 'Documents'], ['assets', 'Assets'],
-      ['client_statuses', 'Client status'], ['daily_prints', 'Daily print'], ['users', 'Team'], ['lead_sources', 'Sources'], ['kpi_standards', 'KPI'], ['app_settings', 'Settings']].forEach(([t, name]) => {
-      const rows = D[t].map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, safe(['user_id', 'assigned_agent_id', 'created_by', 'signed_by'].includes(k) && v ? userName(v) : v)])));
+      ['client_statuses', 'Client status'], ['daily_prints', 'Daily print'], ['users', 'Team'], ['lead_sources', 'Sources'], ['seminars', 'Seminars'], ['seminar_people', 'Attendance'], ['kpi_standards', 'KPI'], ['app_settings', 'Settings']].forEach(([t, name]) => {
+      const rows = D[t].map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== 'photo').map(([k, v]) => [k, safe(['user_id', 'assigned_agent_id', 'created_by', 'signed_by'].includes(k) && v ? userName(v) : v)])));
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), name);
     });
     XLSX.writeFile(wb, `crm-backup-${ymd(Date.now())}.xlsx`);

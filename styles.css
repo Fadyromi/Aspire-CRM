@@ -176,3 +176,11 @@ a.btn.wa{padding:3px 9px;font-size:12px}
   #loader path{stroke-dasharray:170;animation:draw 1.8s ease-in-out infinite}
   #loader path.tip{stroke-dasharray:none;animation:tip 1.8s ease infinite}
 }
+
+/* Ready WhatsApp messages, QR code */
+button.wa,[data-theme=dark] button.wa{background:#dcfce7;border-color:#16a34a;color:#14532d;margin-inline-start:6px;white-space:nowrap}
+[data-theme=dark] button.wa{background:#14432a;color:#bbf7d0}
+.wa-pick{display:block;border:1px solid var(--line);border-left:4px solid #16a34a;border-radius:10px;padding:10px 12px;margin-bottom:10px;text-decoration:none;color:var(--text)}
+.wa-pick:hover{border-color:#16a34a}.wa-pick span{display:block;margin-top:3px}
+.msg{display:grid;grid-template-columns:minmax(140px,1fr) 3fr;gap:8px;margin-bottom:8px}@media(max-width:700px){.msg{grid-template-columns:1fr}}
+img.qr{width:240px;max-width:100%;margin:12px 0 8px;border-radius:8px;background:#fff}

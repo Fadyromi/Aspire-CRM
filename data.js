@@ -34,7 +34,11 @@
       async insert(t, row) { return changed(await sb.from(t).insert(row).select()); },
       async insertMany(t, rows) { changed(await sb.from(t).insert(rows).select('id')); },
       async update(t, id, patch) { return changed(await sb.from(t).update(patch).eq('id', id).select()); },
-      async remove(t, id) { changed(await sb.from(t).delete().eq('id', id).select()); },
+      // Leads go to the Recycle Bin instead of being erased.
+      async remove(t, id) { if (t === 'contacts') return void must(await sb.rpc('trash_lead', { p: id })); changed(await sb.from(t).delete().eq('id', id).select()); },
+      async bin() { return must(await sb.rpc('deleted_leads')); },
+      async restore(id) { must(await sb.rpc('restore_lead', { p: id })); },
+      async purge(id) { must(await sb.rpc('purge_lead', { p: id })); },
       async submitPrint(value) { must(await sb.rpc('submit_print', { p_value: value })); },
       async printedToday() { return must(await sb.rpc('printed_today')); },
       async manageUser(body) {
@@ -124,6 +128,18 @@
     ensureKpi();
     const ensureSource = () => { if (!db.lead_sources.some((s) => s.name === 'Data Mining')) row('lead_sources', { name: 'Data Mining' }); };
     ensureSource();
+    db.bin ||= [];
+    db.app_settings[0] = {
+      pipeline_enabled: true, signup_enabled: false, quiet_days: 5,
+      wa_templates: [
+        { name: 'Welcome', text: 'أهلاً {name}، معك {agent} من أسباير للأوراق المالية. يسعدنا اهتمامك بالاستثمار في البورصة المصرية. متى يناسبك أن نتواصل؟' },
+        { name: 'Free technical analysis', text: 'أهلاً {name}، في أسباير نقدم التحليل الفني مجاناً مع تطبيق وموقع مجانيين. هل تحب أن أشرح لك كيف تستفيد منها؟' },
+        { name: 'Seminar invitation', text: 'أهلاً {name}، يسعدنا دعوتك لندوتنا القادمة عن الاستثمار في البورصة المصرية. هل تحب أن نرسل لك التفاصيل؟' },
+      ],
+      ...db.app_settings[0],
+    };
+    const HISTORY = ['deals', 'activities', 'tasks', 'assets'];
+    const emptyOld = () => (db.bin = db.bin.filter((x) => Date.now() - new Date(x.deleted_at) < 30 * 864e5));
     const setStatus = (c, v) => {
       const from = c.lead_status;
       Object.assign(c, { lead_status: v, signed_at: v === 'signed' ? c.signed_at || now() : null, signed_by: v === 'signed' ? me : null });
@@ -248,13 +264,38 @@
       },
       async remove(t, id) {
         if (role() !== 'super_admin' && !(['lead_sources', 'contacts'].includes(t) && manager())) deny();
+        if (t === 'contacts') {
+          const contact = find('contacts', id);
+          if (!contact) deny();
+          const deals = new Set(db.deals.filter((d) => d.contact_id === id).map((d) => d.id));
+          const rows = Object.fromEntries(HISTORY.map((x) => [x, db[x].filter((r) => r.contact_id === id)]));
+          rows.compliance_docs = db.compliance_docs.filter((r) => deals.has(r.deal_id));
+          rows.client_statuses = db.client_statuses.filter((r) => r.contact_id === id);
+          db.bin.unshift({ contact, rows, deleted_at: now(), deleted_by: me });
+        }
         const drop = (table, fn) => (db[table] = db[table].filter((r) => !fn(r)));
         drop(t, (r) => r.id === id);
-        if (t === 'contacts') ['deals', 'activities', 'tasks', 'assets'].forEach((x) => drop(x, (r) => r.contact_id === id));
+        if (t === 'contacts') HISTORY.forEach((x) => drop(x, (r) => r.contact_id === id));
         drop('compliance_docs', (r) => !find('deals', r.deal_id));
         drop('client_statuses', (r) => !find('contacts', r.contact_id));
         save();
       },
+      async bin() {
+        if (!manager()) return [];
+        emptyOld(); save();
+        return db.bin.map((x) => ({ ...x.contact, deleted_at: x.deleted_at, deleted_by: x.deleted_by }));
+      },
+      async restore(id) {
+        if (!manager()) deny();
+        emptyOld();
+        const x = db.bin.find((y) => y.contact.id === id);
+        if (!x) deny();
+        db.contacts.push(x.contact);
+        Object.entries(x.rows).forEach(([t, rows]) => db[t].push(...rows));
+        db.bin = db.bin.filter((y) => y !== x);
+        save();
+      },
+      async purge(id) { if (role() !== 'super_admin') deny('Super Admin only'); db.bin = db.bin.filter((y) => y.contact.id !== id); save(); },
       async submitPrint(value) {
         if (!['super_admin', 'admin', 'agent'].includes(role())) deny();
         if (!(value >= 0)) deny('Enter a number, 0 or more');

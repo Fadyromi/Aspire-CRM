@@ -174,6 +174,10 @@
       }
       if (['activities', 'tasks', 'assets'].includes(t) && !seesContact(find('contacts', next.contact_id))) deny();
       if (t === 'assets' && role() === 'tc') deny();
+      if (t === 'activities' && old) {
+        const cairo = (v) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(v));
+        if (old.user_id !== me || old.type === 'status_change' || next.type === 'status_change' || cairo(old.created_at) !== today()) deny('You can edit your own comments only on the day you posted them');
+      }
       if (t === 'client_statuses' && !manager()) deny();
       if (t === 'kpi_standards' && role() !== 'super_admin') deny('Only the Super Admin sets KPI standards');
       if (t === 'daily_prints') {

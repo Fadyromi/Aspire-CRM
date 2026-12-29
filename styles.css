@@ -117,23 +117,10 @@ tr.total td{font-weight:700;background:#f1f5fb;border-top:2px solid var(--line)}
 div.login>.prefs,main.login>.prefs{justify-content:center;margin:0 0 20px}
 div.login>.prefs button{box-shadow:0 4px 14px #0004}
 
-/* Arabic: right to left */
-[dir=rtl] body{font-family:"Segoe UI",Tahoma,"Noto Sans Arabic",system-ui,sans-serif}
-[dir=rtl] th,[dir=rtl] td{text-align:right}[dir=rtl] td{unicode-bidi:plaintext}
-[dir=rtl] th{letter-spacing:0;font-size:12px}[dir=rtl] h1{letter-spacing:0}
-[dir=rtl] nav em{margin-left:0;margin-right:auto}
-[dir=rtl] input[type=email],[dir=rtl] input[type=password],[dir=rtl] input[type=url]{direction:ltr}
-[dir=rtl] .task .when{border-left:0;padding-left:0;border-right:3px solid var(--accent);padding-right:7px}
-[dir=rtl] .task.late .when{border-color:#dc2626}[dir=rtl] .task.done .when{border-color:#16a34a}
-[dir=rtl] .split .task button:first-of-type{margin-left:0;margin-right:62px}
-[dir=rtl] button.cell,[dir=rtl] .hero label{text-align:right}
-[dir=rtl] .drawer{inset:0 auto 0 0}
-[dir=rtl] .remind{right:auto;left:18px}
-[dir=rtl] .timeline{border-left:0;padding-left:0;border-right:2px solid var(--line);padding-right:14px}
-@media(prefers-reduced-motion:no-preference){
-  @keyframes slide-rtl{from{transform:translateX(-100%)}}
-  [dir=rtl] .drawer{animation-name:slide-rtl}
-}
+/* Arabic: same layout as English, only the words change. Each piece of text reads in its own direction. */
+:root[lang=ar] body{font-family:"Segoe UI",Tahoma,"Noto Sans Arabic",system-ui,sans-serif;text-align:left}
+:root[lang=ar] body *{unicode-bidi:plaintext}
+:root[lang=ar] th{letter-spacing:0;font-size:12px}:root[lang=ar] h1{letter-spacing:0}
 
 /* Dark mode */
 [data-theme=dark]{color-scheme:dark;--navy:#0b1224;--accent:#60a5fa;--bg:#0b1120;--card:#141d31;--line:#26334f;--text:#e5ebf5;--muted:#9aa8c2;--shadow:0 1px 2px #0006}
@@ -162,11 +149,30 @@ div.login>.prefs button{box-shadow:0 4px 14px #0004}
 [data-theme=dark] select.cstat option{background:#1b263e;color:#e5ebf5}
 /* The logo has a white background, so it keeps a white panel of its own. */
 [data-theme=dark] .hero-logo{background:#fff;border-radius:18px;padding:8px}
-[dir=rtl] a.link,[dir=rtl] .pill,[dir=rtl] b{unicode-bidi:isolate}
-[dir=rtl] .task .when{width:64px}[dir=rtl] .split .task button:first-of-type{margin-right:74px}
 
 /* WhatsApp button */
 td.phone{white-space:nowrap}
 a.btn.wa,[data-theme=dark] a.btn.wa{background:#dcfce7;border-color:#16a34a;color:#14532d;margin-inline-start:6px;white-space:nowrap}
 [data-theme=dark] a.btn.wa{background:#14432a;color:#bbf7d0}
 a.btn.wa{padding:3px 9px;font-size:12px}
+
+:root[lang=ar] .task .when{width:72px;white-space:nowrap}:root[lang=ar] .split .task button:first-of-type{margin-left:82px}
+
+/* Loading: a rising chart */
+#loader{position:fixed;inset:0;z-index:8;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:#0b1731;color:#fff;font-weight:600;animation:giveup 0s 15s forwards}
+#loader svg{width:min(260px,60vw)}
+#loader rect{fill:#2563eb;transform-box:fill-box;transform-origin:bottom}
+#loader rect:nth-child(even){fill:#16a34a}
+#loader path{fill:none;stroke:#93c5fd;stroke-width:4;stroke-linecap:round;stroke-linejoin:round}
+#loader.mini{inset:auto auto 18px 50%;transform:translateX(-50%);padding:8px 16px;border-radius:14px;flex-direction:row;box-shadow:0 8px 24px #0005;animation:none}
+#loader.mini svg{width:56px}
+/* Never leave the screen covered if something failed to load. */
+@keyframes giveup{to{visibility:hidden}}
+@media(prefers-reduced-motion:no-preference){
+  @keyframes bar-up{0%{transform:scaleY(.08)}55%,85%{transform:scaleY(1)}100%{transform:scaleY(.08)}}
+  @keyframes draw{0%{stroke-dashoffset:170}55%,100%{stroke-dashoffset:0}}
+  @keyframes tip{0%,45%{opacity:0}60%,100%{opacity:1}}
+  #loader rect{animation:bar-up 1.8s ease-in-out infinite both}
+  #loader path{stroke-dasharray:170;animation:draw 1.8s ease-in-out infinite}
+  #loader path.tip{stroke-dasharray:none;animation:tip 1.8s ease infinite}
+}

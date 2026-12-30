@@ -211,3 +211,52 @@ nav .calc-open{display:block;width:100%;margin-bottom:10px}
 @media(min-width:701px) and (max-height:980px){nav{padding-top:12px;padding-bottom:10px;gap:1px}nav a{padding:5px 11px}nav .brand{padding-bottom:8px}nav .me{padding-top:8px}nav .who{margin-bottom:6px}nav .calc-open{margin-bottom:6px}}
 .copyright{margin:8px 0 0;font-size:11px;opacity:.65;text-align:center;direction:ltr}
 .login .copyright{width:100%;color:#fff;font-size:13px;opacity:.8}
+
+/* Phone app: top bar, bottom tabs, slide-in menu, table rows as cards. Nothing here changes the desktop. */
+.topbar,.tabs,.scrim,.install-btn{display:none}
+.can-install .install-btn{display:inline-block}
+@media(max-width:700px){
+  .install-btn{display:inline-block}
+  .shell{display:block}
+  .topbar{display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:4;background:#0f2144;color:#fff;padding:calc(8px + env(safe-area-inset-top)) 12px 8px}
+  .topbar img{border-radius:8px;background:#fff}
+  .topbar button{background:none;border:0;color:#fff;padding:6px;line-height:0}
+  .topbar svg{width:24px;height:24px}
+  .topbar svg,.tabs svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  nav{position:fixed;top:0;bottom:0;left:0;z-index:7;width:272px;max-width:85%;height:auto;flex-direction:column;flex-wrap:nowrap;overflow-y:auto;padding:calc(14px + env(safe-area-inset-top)) 12px calc(14px + env(safe-area-inset-bottom));transform:translateX(-105%);visibility:hidden;transition:transform .25s,visibility .25s}
+  .menu-open nav{transform:none;visibility:visible}
+  nav a{padding:10px 11px}nav .brand{width:auto}
+  nav .me{margin:auto 0 0;padding-top:10px;border-top:1px solid #ffffff1f}
+  .menu-open .scrim{display:block;position:fixed;inset:0;z-index:6;background:#0008}
+  .tabs{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:4;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+  .tabs>*{flex:1;position:relative;display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 2px 7px;font-size:11px;color:var(--muted);text-decoration:none;background:none;border:0;border-radius:0}
+  .tabs>a.on{color:var(--accent);font-weight:700}
+  .tabs svg{width:22px;height:22px}
+  .tabs em{position:absolute;top:3px;left:55%;font-style:normal;font-size:10px;font-weight:700;background:#ef4444;color:#fff;border-radius:99px;padding:0 6px}
+  [data-theme=dark] .tabs button{background:none;border:0;color:var(--muted)}
+  main{padding:14px 12px calc(86px + env(safe-area-inset-bottom))}
+  input,select,textarea{font-size:16px}
+  button,.btn{min-height:36px}button.small,a.btn.wa{min-height:32px}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .card{padding:14px;margin-bottom:12px}.two{gap:12px}
+  .kpi b{font-size:23px}
+  .head .row{width:100%}
+  table.cards,table.cards tbody,table.cards tr,table.cards td{display:block;width:100%}
+  table.cards tr.heads{display:none}
+  table.cards tr{border:1px solid var(--line);border-radius:12px;padding:6px 12px;margin-bottom:10px}
+  table.cards tr:last-child td{border-bottom:1px solid var(--line)}
+  table.cards td,table.cards tr:last-child td{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px 12px;padding:7px 0;text-align:right;white-space:normal;background:none}
+  table.cards td:last-child,table.cards tr:last-child td:last-child{border-bottom:0}
+  table.cards td::before{content:attr(data-label);color:var(--muted);font-size:12px;font-weight:600;text-align:left;margin-right:auto}
+  table.cards td:empty{display:none}
+  table.cards tr.total{background:#f1f5fb}[data-theme=dark] table.cards tr.total{background:#1d2944}
+  .cal{gap:2px}button.cell,div.cell{min-height:52px;padding:3px;overflow:hidden}.chip{font-size:9px;padding:0 2px}
+  .split .list{max-height:none}
+  .drawer{width:100%;z-index:8;padding:calc(16px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom))}
+  .toast{bottom:calc(76px + env(safe-area-inset-bottom));width:max-content;max-width:92%}
+  .remind{right:8px;width:calc(100% - 16px);bottom:calc(70px + env(safe-area-inset-bottom));max-height:45vh}
+  .calc{bottom:calc(68px + env(safe-area-inset-bottom));max-width:330px;margin:auto}
+  #loader.mini{bottom:calc(76px + env(safe-area-inset-bottom))}
+}
+.standalone .install-btn{display:none}
+@media print{.topbar,.tabs,.scrim{display:none!important}}

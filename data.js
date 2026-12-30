@@ -1,3 +1,4 @@
+/* © 2026 Eng. Fady M Haroun. All rights reserved. */
 // Data layer: the same small interface for Supabase (real) and Demo (browser only).
 (function () {
   const TABLES = ['users', 'lead_sources', 'app_settings', 'contacts', 'deals', 'activities', 'compliance_docs', 'tasks', 'assets', 'daily_prints', 'client_statuses', 'kpi_standards', 'seminars', 'seminar_people'];

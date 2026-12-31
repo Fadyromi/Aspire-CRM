@@ -315,3 +315,8 @@ body:has(#loader:not([hidden]):not(.mini)) :is(.hero-logo,.hero h1,.hero h1+p,h1
 @keyframes mask-down{from{clip-path:inset(-8px -8px 100% -8px)}to{clip-path:inset(-8px -8px -8px -8px)}}
 @keyframes mask-iris{from{clip-path:circle(0 at 50% 50%)}to{clip-path:circle(75% at 50% 50%)}}
 .theme-reveal::view-transition-old(root),.theme-reveal::view-transition-new(root){animation:none;mix-blend-mode:normal}
+
+/* Recycle Bin: select all and bulk actions. */
+.binbar{align-items:center;gap:10px;margin-bottom:8px}
+.binbar .pickall{display:flex;align-items:center;gap:6px;margin:0;color:var(--text)}
+.binbar input,.binpick{width:auto;margin:0}

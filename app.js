@@ -900,7 +900,7 @@
     form(d.id ? 'Deal' : 'New deal', `
       <label>Title<input name="title" required value="${esc(d.title)}" ${lock}></label>
       ${d.id ? '' : `<label>Contact<select name="contact_id" required>${opts(people, d.contact_id)}</select></label>`}
-      <label>Stage<select name="stage">${opts(STAGES, d.stage || 'new_lead')}</select></label>
+      <label>Stage<select name="stage">${opts(STAGES, d.stage || 'contacted')}</select></label>
       <label>Deal value / expected investment (EGP)<input name="deal_value" type="number" min="0" step="any" value="${esc(d.deal_value ?? 0)}" ${lock}></label>
       <label>Commission rate %<input name="commission_rate_pct" type="number" min="0" step="any" value="${esc(d.commission_rate_pct ?? 0)}" ${lock}></label>
       <label>Expected close<input name="expected_close_date" type="date" value="${esc(d.expected_close_date)}"></label>

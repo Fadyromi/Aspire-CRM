@@ -149,6 +149,7 @@
     const setStatus = (c, v) => {
       const from = c.lead_status;
       Object.assign(c, { lead_status: v, signed_at: v === 'signed' ? c.signed_at || now() : null, signed_by: v === 'signed' ? me : null });
+      if (v === 'contacted') db.deals.forEach((d) => { if (d.contact_id === c.id && d.stage === 'new_lead') d.stage = 'contacted'; });
       if (from !== v) row('activities', { contact_id: c.id, user_id: me, type: 'status_change', summary: `Status: ${from} → ${v}`.replace(/_/g, ' ') });
     };
     const backfill = () => db.contacts.forEach((c) => {
@@ -241,6 +242,7 @@
       },
       async insert(t, o) {
         check(t, null, o);
+        if (t === 'deals' && (!o.stage || o.stage === 'new_lead')) o = { ...o, stage: 'contacted' };
         if (t === 'contacts') o = { ...o, created_by: me, ...(o.lead_status === 'signed' && role() !== 'agent' ? { signed_at: now(), signed_by: me } : {}) };
         if (t === 'contacts' && role() === 'agent') o = { ...o, assigned_agent_id: me, private: true, last_contacted_at: null, lead_status: 'new' };
         const r = t === 'contacts' ? addContact(o) : t === 'deals' ? addDeal(o) : t === 'activities' ? addActivity({ ...o, user_id: me }) : row(t, o);

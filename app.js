@@ -164,6 +164,19 @@
     const b = e.target.closest('[data-pref]');
     if (!b) return;
     const isLang = b.dataset.pref === 'lang';
+    // Mask reveal: the new theme spreads in a circle from the button. Older browsers just switch.
+    if (isLang || !document.startViewTransition || calm()) return switchPref(b, isLang);
+    const box = b.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
+    const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+    const root = document.documentElement;
+    root.classList.add('theme-reveal');
+    const transition = document.startViewTransition(() => switchPref(b, isLang));
+    transition.ready.then(() => root.animate(
+      { clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+      { duration: 500, easing: 'ease-in-out', pseudoElement: '::view-transition-new(root)' })).catch(() => {});
+    transition.finished.finally(() => root.classList.remove('theme-reveal'));
+  });
+  function switchPref(b, isLang) {
     if (isLang) keep('bbb-lang', (lang = lang === 'ar' ? 'en' : 'ar'));
     else keep('bbb-theme', (theme = theme === 'dark' ? 'light' : 'dark'));
     applyPrefs();
@@ -176,7 +189,7 @@
     } else if (!inside && isLang) { $('#toast').hidden = true; loginScreen(); }
     else document.querySelectorAll('[data-pref="theme"]').forEach((x) => { x.textContent = theme === 'dark' ? 'Light mode' : 'Dark mode'; x.setAttribute('aria-pressed', theme === 'dark'); });
     if (isLang) $('[data-pref="lang"]')?.focus();
-  });
+  }
   applyPrefs();
 
   // WhatsApp's free "click to chat" link: opens the chat, and the user writes and sends.
@@ -1445,6 +1458,7 @@
   let skeletonUntil = 0;
   function skeleton() {
     if (Date.now() > skeletonUntil || calm()) return;
+    document.querySelectorAll('#app main h1:not([data-sk])').forEach((title) => { title.dataset.sk = ''; title.classList.add('wipe'); });
     document.querySelectorAll('#app main .card:not([data-sk])').forEach((card) => {
       card.dataset.sk = '';
       card.classList.add('sk');
@@ -1452,7 +1466,7 @@
       const handoff = () => {
         const loader = $('#loader');
         if (loader && !loader.hidden && !loader.classList.contains('mini')) return setTimeout(handoff, 100);
-        setTimeout(() => { card.classList.remove('sk'); card.classList.add('sk-out'); setTimeout(() => card.classList.remove('sk-out'), 400); }, 550);
+        setTimeout(() => { card.classList.remove('sk'); card.classList.add('sk-out'); setTimeout(() => card.classList.remove('sk-out'), 500); }, 550);
       };
       handoff();
     });

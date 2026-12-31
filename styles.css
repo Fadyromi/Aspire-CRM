@@ -102,7 +102,7 @@ nav .brand img{width:44px;height:44px;border-radius:12px;background:#fff;flex:no
 @media(prefers-reduced-motion:no-preference){
   @keyframes reveal{from{opacity:0;transform:scale(.86)}}
   @keyframes float{50%{transform:translateY(-7px)}}
-  .hero-logo{animation:reveal .8s cubic-bezier(.2,.8,.2,1),float 5s ease-in-out .8s infinite}
+  .hero-logo{animation:mask-iris 1s cubic-bezier(.4,0,.2,1) backwards,float 5s ease-in-out 1s infinite}
 }
 @media(max-width:700px){nav .brand{width:100%;padding-bottom:6px}}
 
@@ -290,9 +290,8 @@ a[data-hold]{display:inline-block;padding:0 5px;border-radius:99px;cursor:pointe
 [data-theme=dark] .card.sk::after{background:linear-gradient(100deg,transparent 30%,#ffffff1f 50%,transparent 70%) 0 0/220% 100% no-repeat,
     linear-gradient(var(--line),var(--line)) 0 0/45% 12px no-repeat,linear-gradient(var(--line),var(--line)) 0 26px/80% 22px no-repeat,
     repeating-linear-gradient(transparent 0 58px,var(--line) 58px 68px,transparent 68px 84px)}
-.card.sk-out>*{animation:handoff .4s ease}
+.card.sk-out>*{animation:mask-down .45s cubic-bezier(.4,0,.2,1) backwards}
 @keyframes shimmer{from{background-position:120% 0,0 0,0 26px,0 0}to{background-position:-120% 0,0 0,0 26px,0 0}}
-@keyframes handoff{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){button.switch::after,button.switch.squash::after{animation:none!important;transition:none}}
 @media print{.card.sk>*{opacity:1}.card.sk::after{display:none}}
 
@@ -303,3 +302,16 @@ body:has(#drawer:not([hidden]))::before{content:'';position:fixed;inset:0;z-inde
 @keyframes focus-in{from{opacity:0}to{opacity:1}}
 @media(prefers-reduced-motion:reduce){body:has(#drawer:not([hidden]))::before,.menu-open .scrim{animation:none}}
 @media print{body::before{display:none!important}}
+
+/* Mask reveal: content is uncovered through a moving shape. */
+h1.wipe{animation:mask-wipe .45s cubic-bezier(.4,0,.2,1) backwards}
+@media(prefers-reduced-motion:no-preference){
+  .hero h1{animation:mask-wipe .6s cubic-bezier(.4,0,.2,1) .45s backwards}
+  .hero h1+p{animation:mask-wipe .6s cubic-bezier(.4,0,.2,1) .65s backwards}
+}
+/* Wait for the full-screen loader to lift, or the reveal plays behind it. */
+body:has(#loader:not([hidden]):not(.mini)) :is(.hero-logo,.hero h1,.hero h1+p,h1.wipe){animation-play-state:paused}
+@keyframes mask-wipe{from{clip-path:inset(-8px 100% -8px -8px)}to{clip-path:inset(-8px -8px -8px -8px)}}
+@keyframes mask-down{from{clip-path:inset(-8px -8px 100% -8px)}to{clip-path:inset(-8px -8px -8px -8px)}}
+@keyframes mask-iris{from{clip-path:circle(0 at 50% 50%)}to{clip-path:circle(75% at 50% 50%)}}
+.theme-reveal::view-transition-old(root),.theme-reveal::view-transition-new(root){animation:none;mix-blend-mode:normal}

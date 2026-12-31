@@ -323,3 +323,4 @@ body:has(#loader:not([hidden]):not(.mini)) :is(.hero-logo,.hero h1,.hero h1+p,h1
 nav em.binbadge{background:#f59e0b;color:#1f2937;animation:none;box-shadow:none;flex:none;white-space:nowrap;padding:0 6px}
 #cq{max-width:360px;margin-bottom:10px}
 tr[hidden]{display:none!important}
+.deal [data-deal-del]{margin-top:6px}

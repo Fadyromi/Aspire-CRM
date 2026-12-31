@@ -272,7 +272,7 @@
         save(); return old;
       },
       async remove(t, id) {
-        const mayRemove = role() === 'super_admin' || (['lead_sources', 'contacts', 'seminars'].includes(t) && manager()) ||
+        const mayRemove = role() === 'super_admin' || (['lead_sources', 'contacts', 'seminars', 'deals'].includes(t) && manager()) ||
           (t === 'seminar_people' && role() !== 'tc' && seesContact(find('contacts', find(t, id)?.contact_id)));
         if (!mayRemove) deny();
         if (t === 'contacts') {
@@ -287,6 +287,7 @@
         const drop = (table, fn) => (db[table] = db[table].filter((r) => !fn(r)));
         drop(t, (r) => r.id === id);
         if (t === 'seminars') drop('seminar_people', (r) => r.seminar_id === id);
+        if (t === 'deals') drop('activities', (r) => r.deal_id === id);
         if (t === 'contacts') HISTORY.forEach((x) => drop(x, (r) => r.contact_id === id));
         drop('compliance_docs', (r) => !find('deals', r.deal_id));
         drop('client_statuses', (r) => !find('contacts', r.contact_id));

@@ -1,7 +1,7 @@
 /* © 2026 Eng. Fady M Haroun. All rights reserved. */
 // Data layer: the same small interface for Supabase (real) and Demo (browser only).
 (function () {
-  const TABLES = ['users', 'lead_sources', 'app_settings', 'contacts', 'deals', 'activities', 'compliance_docs', 'tasks', 'assets', 'daily_prints', 'client_statuses', 'kpi_standards', 'seminars', 'seminar_people'];
+  const TABLES = ['users', 'lead_sources', 'app_settings', 'contacts', 'deals', 'activities', 'compliance_docs', 'tasks', 'assets', 'daily_prints', 'client_statuses', 'kpi_standards', 'seminars', 'seminar_people', 'documents'];
   const cfg = window.CRM_CONFIG || {};
 
   function supabaseStore() {
@@ -37,6 +37,21 @@
       async update(t, id, patch) { return changed(await sb.from(t).update(patch).eq('id', id).select()); },
       // Leads go to the Recycle Bin instead of being erased.
       async remove(t, id) { if (t === 'contacts') return void must(await sb.rpc('trash_lead', { p: id })); changed(await sb.from(t).delete().eq('id', id).select()); },
+      // Files sit in a private bucket. Clients get a link that works for 30 days.
+      async uploadDoc(file, name, ext, type) {
+        const path = `${crypto.randomUUID()}.${ext}`;
+        must(await sb.storage.from('documents').upload(path, file, { contentType: type }));
+        try { changed(await sb.from('documents').insert({ name, path, size: file.size }).select()); }
+        catch (e) { await sb.storage.from('documents').remove([path]); throw e; }
+      },
+      async removeDoc(doc) {
+        changed(await sb.from('documents').delete().eq('id', doc.id).select());
+        must(await sb.storage.from('documents').remove([doc.path]));
+      },
+      async docLink(doc) {
+        const ext = doc.path.split('.').pop();
+        return must(await sb.storage.from('documents').createSignedUrl(doc.path, 30 * 86400, { download: `${doc.name}.${ext}` })).signedUrl;
+      },
       async merge(keep, dup) { must(await sb.rpc('merge_leads', { p_keep: keep, p_dup: dup })); },
       async deleteComment(id) { must(await sb.rpc('delete_comment', { p: id })); },
       async setPhoto(photo) { must(await sb.rpc('set_my_photo', { p: photo })); },
@@ -157,7 +172,8 @@
       const won = db.deals.find((d) => d.contact_id === c.id && d.stage === 'closed_won');
       Object.assign(c, { lead_status: won ? 'signed' : c.last_contacted_at ? 'contacted' : 'new', signed_at: won?.closed_at || null });
     });
-    backfill(); save();
+    const addDocs = () => (db.documents ||= []);
+    backfill(); addDocs(); save();
     db.contacts.forEach((c) => { if (!['client', 'marketer', 'survey'].includes(c.contact_type)) c.contact_type = 'survey'; });
     const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date());
 
@@ -359,7 +375,17 @@
         }
         save();
       },
-      reset() { seed(); backfill(); ensureKpi(); save(); },
+      reset() { seed(); backfill(); addDocs(); ensureKpi(); save(); },
+      // Demo files stay in this browser; their links are for show only.
+      async uploadDoc(file, name, ext) {
+        if (!manager()) deny();
+        if (file.size > 1048576) deny('Demo mode keeps files up to 1 MB');
+        const data = await new Promise((done) => { const r = new FileReader(); r.onload = () => done(r.result); r.readAsDataURL(file); });
+        row('documents', { name, path: `${crypto.randomUUID()}.${ext}`, size: file.size, created_by: me, data });
+        save();
+      },
+      async removeDoc(doc) { if (!manager()) deny(); db.documents = db.documents.filter((x) => x.id !== doc.id); save(); },
+      async docLink(doc) { return `https://example.com/demo-documents/${doc.path}`; },
     };
   }
 

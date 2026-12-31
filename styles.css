@@ -295,3 +295,11 @@ a[data-hold]{display:inline-block;padding:0 5px;border-radius:99px;cursor:pointe
 @keyframes handoff{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){button.switch::after,button.switch.squash::after{animation:none!important;transition:none}}
 @media print{.card.sk>*{opacity:1}.card.sk::after{display:none}}
+
+/* Stage the focus: while a side panel or the phone menu is open, everything behind it is blurred and dimmed. */
+.drawer{z-index:8}
+body:has(#drawer:not([hidden]))::before{content:'';position:fixed;inset:0;z-index:7;background:#0f172a40;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);animation:focus-in .28s ease}
+.menu-open .scrim{background:#0f172a66;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);animation:focus-in .28s ease}
+@keyframes focus-in{from{opacity:0}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){body:has(#drawer:not([hidden]))::before,.menu-open .scrim{animation:none}}
+@media print{body::before{display:none!important}}

@@ -245,6 +245,7 @@
         if (t === 'contacts' && role() === 'agent') o = { ...o, assigned_agent_id: me, private: true, last_contacted_at: null, lead_status: 'new' };
         const r = t === 'contacts' ? addContact(o) : t === 'deals' ? addDeal(o) : t === 'activities' ? addActivity({ ...o, user_id: me }) : row(t, o);
         if (t === 'deals' && r.stage === 'closed_won') setStatus(find('contacts', r.contact_id), 'signed');
+        else if (t === 'deals' && find('contacts', r.contact_id).lead_status === 'new') setStatus(find('contacts', r.contact_id), 'contacted');
         save(); return r;
       },
       async insertMany(t, rows) { for (const o of rows) await this.insert(t, o); },

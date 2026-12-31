@@ -324,3 +324,19 @@ nav em.binbadge{background:#f59e0b;color:#1f2937;animation:none;box-shadow:none;
 #cq{max-width:360px;margin-bottom:10px}
 tr[hidden]{display:none!important}
 .deal [data-deal-del]{margin-top:6px}
+
+/* Deal Pipeline as a journey: numbered steps joined by arrows. Closed Lost is the way out, not a next step. */
+.board{gap:36px;counter-reset:step;padding-top:2px}
+.board .col{position:relative;border-top:4px solid var(--accent)}
+.board .col h3{display:grid;grid-template-columns:auto 1fr;column-gap:8px;align-items:center}
+.board .col h3 .muted{grid-column:2}
+.board .col h3::before{counter-increment:step;content:counter(step);grid-row:span 2;display:grid;place-items:center;width:28px;height:28px;border-radius:99px;background:var(--accent);color:#fff;font-size:13px}
+.board .col:not(:last-child):not([data-stage=closed_won])::after{content:'';position:absolute;top:14px;left:calc(100% + 5px);width:26px;height:16px;background:var(--accent);
+  clip-path:polygon(0 32%,55% 32%,55% 0,100% 50%,55% 100%,55% 68%,0 68%)}
+.board .col[data-stage=closed_won]{border-top-color:#16a34a}
+.board .col[data-stage=closed_won] h3::before{content:'✓';background:#16a34a}
+.board .col[data-stage=closed_lost]{border-top-color:#94a3b8;opacity:.85}
+.board .col[data-stage=closed_lost] h3::before{content:'✕';background:#94a3b8}
+@media(prefers-reduced-motion:no-preference){.board .col::after{animation:journey 1.6s ease-in-out infinite}}
+@keyframes journey{50%{transform:translateX(4px)}}
+@media print{.board .col::after{animation:none}}

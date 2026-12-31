@@ -96,6 +96,7 @@
     [/^(Status|Stage): (.+?) → (.+?)( \(admin override: (.+)\))?$/, (k, a, b, o, why) => `${k === 'Stage' ? 'المرحلة' : 'الحالة'}: ${word(a)} ← ${word(b)}${why ? ` (تجاوز المدير: ${why})` : ''}`],
     [/^follow-up with (.+)$/, (x) => `متابعة ${x}`], [/^follow-ups on (.+)$/, (x) => `متابعات ${x}`],
     [/^⏰ Time to follow up with (.+)$/, (x) => `⏰ حان موعد متابعة ${x}`],
+    [/^(\d+) lead\(s\) in the Recycle Bin$/, (n) => `${n} عميل في سلة المحذوفات`],
     [/^Delete selected \((\d+)\)$/, (n) => `حذف المحدد (${n})`],
     [/^Restore selected \((\d+)\)$/, (n) => `استرجاع المحدد (${n})`],
     [/^Delete selected forever \((\d+)\)$/, (n) => `حذف المحدد نهائياً (${n})`],
@@ -328,6 +329,8 @@
     me = byId('users', id);
     if (!me || me.status !== 'active') { await S.logout(); loginScreen(); return toast('This account is not active. Ask the Super Admin.', true); }
     if (!lastActive()) stamp();
+    // How many leads wait in the Recycle Bin, for the badge on the menu. A failure here must not stop the page.
+    D.binCount = isMgr() ? await S.bin().then((rows) => rows.length, () => 0) : 0;
     render();
     beat();
   }
@@ -384,15 +387,18 @@
     const due = me.role !== 'tc' ? myDue().length : 0;
     $('#app').innerHTML = `<div class="shell"><header class="topbar"><button type="button" data-menu aria-label="Menu">${icon('menu')}</button><img src="${LOGO_MARK}" width="30" height="30" alt=""><b>Borsa Be Basata</b></header>
     <div class="scrim" data-menu></div>
-    <div class="tabs" role="navigation">${tabs.map(([k, l]) => `<a href="#${k}" class="${section === k ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'calendar' && due ? `<em>${due}</em>` : ''}</a>`).join('')}<button type="button" data-menu>${icon('menu')}<span>Menu</span></button></div>
+    <div class="tabs" role="navigation">${tabs.map(([k, l]) => `<a href="#${k}" class="${section === k ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'calendar' && due ? `<em>${due}</em>` : ''}</a>`).join('')}<button type="button" data-menu>${icon('menu')}<span>Menu</span>${D.binCount ? `<em>${D.binCount}</em>` : ''}</button></div>
     <nav><a class="brand" href="#dashboard"><img src="${LOGO_MARK}" width="44" height="44" alt=""><div>Borsa Be Basata<small>Aspire CRM${S.demo ? ' · DEMO' : ''}</small></div></a>
-      ${links.map(([k, l]) => `<a href="#${k}" class="${section === k ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'calendar' && myDue().length ? `<em>${myDue().length}</em>` : ''}</a>`).join('')}
+      ${links.map(([k, l]) => `<a href="#${k}" class="${section === k ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'calendar' && myDue().length ? `<em>${myDue().length}</em>` : ''}${k === 'admin' && D.binCount ? `<em class="binbadge" title="${D.binCount} lead(s) in the Recycle Bin" aria-label="${D.binCount} lead(s) in the Recycle Bin">🗑 ${D.binCount}</em>` : ''}</a>`).join('')}
       <div class="me"><button type="button" class="small calc-open" data-calc>Calculator</button><div class="who"><button type="button" class="photo-btn" id="photo" title="Change photo" aria-label="Change photo">${avatar(me.name, me.photo)}</button><div>${esc(me.name)}<small>${ROLES[me.role]}</small></div></div><button class="small" id="pw" ${S.demo ? 'hidden' : ''}>Password</button> <button class="small" id="out">Sign out</button>${prefButtons()}<p class="copyright" data-raw>© 2026 Eng. Fady M Haroun</p></div></nav><main></main></div>`;
     const shell = $('.shell');
     shell.querySelectorAll('[data-menu]').forEach((b) => (b.onclick = () => shell.classList.toggle('menu-open')));
     shell.querySelectorAll('nav a, nav [data-calc], nav [data-pw], nav #photo, nav #pw').forEach((x) => x.addEventListener('click', () => shell.classList.remove('menu-open')));
     const leadsLink = document.querySelector('nav a[href="#contacts"]');
     leadsLink.onclick = () => { if (focus) { focus = null; if (location.hash === '#contacts') render(); } };
+    // Clicking the badge goes straight to the Recycle Bin.
+    const badge = $('nav .binbadge');
+    if (badge) badge.onclick = () => { wantBin = true; if (location.hash === '#admin') showBin(); };
     $('#out').onclick = async () => { await S.logout(); $('#toast').hidden = true; loginScreen(); };
     $('#pw').onclick = () => form('Change my password', '<label>New password (8+ characters)<input name="p" type="password" minlength="8" required></label>', (v) => S.changePassword(v.p));
     const views = { today: myDay, seminars, report, duplicates, campaigns, activity, team, calendar, clients: signedClients, print: dailyPrint, dashboard, contacts, contact: profile, pipeline, inventory, admin };
@@ -1313,6 +1319,8 @@
   }
 
   // ---- recycle bin ----
+  let wantBin = false;
+  const showBin = () => { wantBin = false; $('#bin')?.closest('.card').scrollIntoView({ behavior: calm() ? 'auto' : 'smooth' }); };
   async function fillBin() {
     let rows;
     try { rows = await S.bin(); } catch (e) { return toast(e.message, true); }
@@ -1325,6 +1333,7 @@
         <td><button class="small" data-restore="${esc(c.id)}">Restore</button>${isSuper() ? ` <button class="small danger" data-purge="${esc(c.id)}" data-hold="Delete this lead forever? This cannot be undone.">Delete forever</button>` : ''}</td></tr>`).join('')}</table>` : '<p class="muted">The Recycle Bin is empty.</p>';
     box.querySelectorAll('[data-restore]').forEach((x) => (x.onclick = () => act(() => S.restore(x.dataset.restore), 'Lead restored')));
     box.querySelectorAll('[data-purge]').forEach((x) => (x.onclick = () => act(() => S.purge(x.dataset.purge), 'Deleted forever')));
+    if (wantBin) showBin();
     if (!rows.length) return;
     const all = $('#binall', box), picks = [...box.querySelectorAll('.binpick')];
     const picked = () => picks.filter((x) => x.checked).map((x) => x.value);

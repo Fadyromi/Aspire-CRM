@@ -83,7 +83,7 @@
     const role = () => user()?.role;
     const manager = () => ['super_admin', 'admin'].includes(role());
     const tcSees = (d) => !find('contacts', d.contact_id)?.private && (!['closed_won', 'closed_lost'].includes(d.stage) || d.closed_at > ago(30));
-    const seesDeal = (d) => !!d && (manager() || (role() === 'agent' && d.assigned_agent_id === me) || (role() === 'tc' && tcSees(d)));
+    const seesDeal = (d) => !!d && (manager() || (role() === 'agent' && d.created_by === me && d.assigned_agent_id === me) || (role() === 'tc' && tcSees(d)));
     const seesContact = (c) => !!c && (manager() || (role() === 'agent' && c.assigned_agent_id === me) || (role() === 'tc' && db.deals.some((d) => d.contact_id === c.id && tcSees(d))));
     const deny = (m) => { throw new Error(m || 'Not allowed'); };
 
@@ -172,7 +172,7 @@
       const won = db.deals.find((d) => d.contact_id === c.id && d.stage === 'closed_won');
       Object.assign(c, { lead_status: won ? 'signed' : c.last_contacted_at ? 'contacted' : 'new', signed_at: won?.closed_at || null });
     });
-    const addDocs = () => (db.documents ||= []);
+    const addDocs = () => { db.documents ||= []; db.deals.forEach((d) => (d.created_by ||= d.assigned_agent_id)); };
     backfill(); addDocs(); save();
     db.contacts.forEach((c) => { if (!['client', 'marketer', 'survey'].includes(c.contact_type)) c.contact_type = 'survey'; });
     const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date());
@@ -194,6 +194,7 @@
         if (old && role() === 'agent' && old.lead_status === 'signed' && next.lead_status !== 'signed') deny('Only admins can move a signed client back to leads');
       }
       if (t === 'deals') {
+        if (old && !manager()) deny('Only admins can move or edit deals');
         if (old ? !seesDeal(old) : !(manager() || (role() === 'agent' && next.assigned_agent_id === me && seesContact(find('contacts', next.contact_id))))) deny();
         if (old && !manager() && (next.contact_id !== old.contact_id || next.assigned_agent_id !== old.assigned_agent_id)) deny('Only admins can change lead routing');
         if (old && role() === 'tc' && ['deal_value', 'commission_rate_pct', 'title'].some((k) => next[k] !== old[k])) deny('Transaction Coordinators cannot edit deal terms');
@@ -205,6 +206,7 @@
         }
       }
       if (t === 'compliance_docs') {
+        if (role() === 'agent') deny();
         if (!seesDeal(find('deals', next.deal_id))) deny();
         if (role() === 'agent') {
           if (old?.status === 'approved') deny('Approved documents are locked');
@@ -258,7 +260,7 @@
       },
       async insert(t, o) {
         check(t, null, o);
-        if (t === 'deals' && (!o.stage || o.stage === 'new_lead')) o = { ...o, stage: 'contacted' };
+        if (t === 'deals') o = { ...o, created_by: me, stage: !manager() || !o.stage || o.stage === 'new_lead' ? 'contacted' : o.stage };
         if (t === 'contacts') o = { ...o, created_by: me, ...(o.lead_status === 'signed' && role() !== 'agent' ? { signed_at: now(), signed_by: me } : {}) };
         if (t === 'contacts' && role() === 'agent') o = { ...o, assigned_agent_id: me, private: true, last_contacted_at: null, lead_status: 'new' };
         const r = t === 'contacts' ? addContact(o) : t === 'deals' ? addDeal(o) : t === 'activities' ? addActivity({ ...o, user_id: me }) : row(t, o);
